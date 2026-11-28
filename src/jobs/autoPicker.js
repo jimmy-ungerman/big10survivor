@@ -31,8 +31,8 @@ export async function applyPlannedPicks() {
     const { rows: planned } = query(
       `SELECT pp.id, pp.user_id, pp.team_name
        FROM planned_picks pp
-       JOIN users u ON u.id = pp.user_id
-       WHERE pp.season = $1 AND pp.week_number = $2 AND u.is_eliminated = 0`,
+       JOIN season_entries e ON e.user_id = pp.user_id AND e.season = pp.season
+       WHERE pp.season = $1 AND pp.week_number = $2 AND e.is_eliminated = 0`,
       [season, week]
     );
     if (planned.length === 0) return;

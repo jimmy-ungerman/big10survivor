@@ -1,5 +1,6 @@
 import { query } from '../db/index.js';
 import { isBigTenTeam, normalizeBigTenName } from './espn.js';
+import { currentSeason, getEntry } from './season.js';
 
 const TOTAL_BIG_TEN_TEAMS = 18;
 const TOTAL_WEEKS = 13;
@@ -38,13 +39,15 @@ export function submitPick({ userId, gameId, pickedTeam }) {
     throw new PickError(400, 'Game has already started — picks are locked');
   }
 
-  // Check user is not eliminated
-  const { rows: userRows } = query('SELECT * FROM users WHERE id = $1', [userId]);
-  const user = userRows[0];
-  if (!user) {
-    throw new PickError(404, 'User not found');
+  // Check user is playing this season and still alive
+  if (game.season !== currentSeason()) {
+    throw new PickError(400, 'That game is not part of the current season');
   }
-  if (user.is_eliminated) {
+  const entry = getEntry(userId, game.season);
+  if (!entry) {
+    throw new PickError(400, `You haven't joined the ${game.season} pool`);
+  }
+  if (entry.is_eliminated) {
     throw new PickError(400, 'You have been eliminated from the pool');
   }
 

@@ -2,7 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, existsSync } from 'node:fs';
+import { ENTRY_FEE, REGISTRATION_CLOSES_AT } from '../config.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -54,7 +55,8 @@ export function initDb() {
   // Older split_votes tables predate week_number and are keyed UNIQUE(user_id,
   // season) only — rebuild them so votes scope to a week and reset when it
   // advances. Prior votes are transient UI state, not worth preserving.
-  const { rows: splitVotesCols } = query(`PRAGMA table_info(split_votes)`);
+  // Read through db.prepare: query() only returns rows for SELECT/RETURNING.
+  const splitVotesCols = db.prepare('PRAGMA table_info(split_votes)').all();
   if (!splitVotesCols.some(c => c.name === 'week_number')) {
     db.exec(`
       DROP TABLE split_votes;
@@ -70,7 +72,47 @@ export function initDb() {
     `);
   }
 
+  migrateToSeasons();
+
   console.log('Database initialized');
+}
+
+// Runs once, while `seasons` is still empty: records the season already in this
+// database and enters every existing account in it with its current status.
+function migrateToSeasons() {
+  if (query('SELECT year FROM seasons LIMIT 1').rows.length > 0) return;
+
+  const hasUsers = query('SELECT id FROM users LIMIT 1').rows.length > 0;
+  const backupPath = `${DB_PATH}.pre-seasons.bak`;
+  if (hasUsers && !existsSync(backupPath)) {
+    db.exec(`VACUUM INTO '${backupPath.replaceAll("'", "''")}'`);
+    console.log(`Backed up database to ${backupPath}`);
+  }
+
+  // Picks identify the season actually played; games may already include a
+  // later year's schedule.
+  const year =
+    query('SELECT MAX(season) AS y FROM picks').rows[0].y ??
+    query('SELECT MAX(season) AS y FROM games').rows[0].y ??
+    new Date().getFullYear();
+
+  db.exec('BEGIN');
+  try {
+    query(
+      'INSERT INTO seasons (year, entry_fee, registration_closes_at) VALUES ($1, $2, $3)',
+      [year, ENTRY_FEE, REGISTRATION_CLOSES_AT.toISOString()]
+    );
+    query(
+      `INSERT INTO season_entries (user_id, season, is_paid, is_eliminated, eliminated_week, joined_at)
+       SELECT id, $1, COALESCE(is_paid, 0), COALESCE(is_eliminated, 0), eliminated_week, created_at
+       FROM users`,
+      [year]
+    );
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 export default { query };

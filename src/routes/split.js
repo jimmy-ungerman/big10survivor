@@ -1,22 +1,16 @@
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { query } from '../db/index.js';
-import { ENTRY_FEE } from '../config.js';
 import { getCurrentWeek } from '../services/schedule.js';
+import { getEntry, getSeasonState } from '../services/season.js';
 
 const router = Router();
 
 router.get('/', requireAuth, (req, res) => {
   const userId = req.user.userId;
 
-  // Get current season
-  const { rows: latestGame } = query(
-    'SELECT season FROM games ORDER BY season DESC LIMIT 1'
-  );
-  if (latestGame.length === 0) {
-    return res.json({ enabled: false });
-  }
-  const season = latestGame[0].season;
+  const { year: season, entryFee, over } = getSeasonState();
+  if (over) return res.json({ enabled: false, totalPlayers: 0, aliveCount: 0 });
   const week = getCurrentWeek(season);
 
   // Total players and alive players (admins are real paying/playing
@@ -24,7 +18,8 @@ router.get('/', requireAuth, (req, res) => {
   // first the admin — so they must count toward the pot, the alive
   // count, and voting eligibility, same as leaderboard.js's totalPot.)
   const { rows: allUsers } = query(
-    'SELECT id, is_eliminated FROM users'
+    'SELECT user_id AS id, is_eliminated FROM season_entries WHERE season = $1',
+    [season]
   );
   const totalPlayers = allUsers.length;
   const alivePlayers = allUsers.filter(u => u.is_eliminated === 0);
@@ -42,14 +37,14 @@ router.get('/', requireAuth, (req, res) => {
   const yesVotes = aliveVotes.filter(v => v.vote === 1).length;
   const myVote = votes.find(v => v.user_id === userId);
 
-  const totalPot = totalPlayers * ENTRY_FEE;
+  const totalPot = totalPlayers * entryFee;
   const splitAmount = aliveCount > 0 ? Math.floor((totalPot / aliveCount) * 100) / 100 : 0;
   const consensus = aliveCount > 0 && yesVotes === aliveCount;
 
   res.json({
     season,
     week,
-    entryFee: ENTRY_FEE,
+    entryFee,
     totalPlayers,
     aliveCount,
     totalPot,
@@ -68,18 +63,15 @@ router.post('/', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'vote must be a boolean' });
   }
 
-  // Must be alive to vote
-  const { rows: userRows } = query('SELECT is_eliminated FROM users WHERE id = $1', [userId]);
-  if (userRows.length === 0) return res.status(404).json({ error: 'User not found' });
-  if (userRows[0].is_eliminated) {
+  const { year: season, over } = getSeasonState();
+  if (over) return res.status(400).json({ error: 'No active season' });
+
+  // Must be playing and alive to vote
+  const entry = getEntry(userId, season);
+  if (!entry) return res.status(400).json({ error: `You haven't joined the ${season} pool` });
+  if (entry.is_eliminated) {
     return res.status(400).json({ error: 'Eliminated players cannot vote' });
   }
-
-  const { rows: latestGame } = query(
-    'SELECT season FROM games ORDER BY season DESC LIMIT 1'
-  );
-  if (latestGame.length === 0) return res.status(400).json({ error: 'No active season' });
-  const season = latestGame[0].season;
   const week = getCurrentWeek(season);
 
   query(

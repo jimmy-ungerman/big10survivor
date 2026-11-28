@@ -83,15 +83,11 @@ export async function getFullSchedule(year, maxWeek = 13) {
   return { season: year, schedule };
 }
 
-export async function fetchLiveScores(espnIds) {
+export async function fetchLiveScores(espnIds, year) {
   if (!espnIds || espnIds.length === 0) return [];
 
-  // We'll fetch current week and see if any of the IDs match
-  const now = new Date();
-  const year = now.getFullYear();
-
   const results = [];
-  // Try current and adjacent weeks
+  // Walk the season's weeks until all of the IDs are found
   for (let week = 1; week <= 15; week++) {
     const events = await fetchWeek(year, week);
     for (const event of events) {

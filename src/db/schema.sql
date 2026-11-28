@@ -1,3 +1,5 @@
+-- is_eliminated, eliminated_week and is_paid on users are legacy: season status
+-- now lives in season_entries. They are only read once, by the migration.
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   username TEXT UNIQUE NOT NULL,
@@ -64,4 +66,24 @@ CREATE TABLE IF NOT EXISTS picks (
   result TEXT DEFAULT 'pending' CHECK(result IN ('pending', 'win', 'loss')),
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(user_id, game_id)
+);
+
+-- One row per season the pool has run. The newest year is the current season;
+-- an admin adds the next one when sign-ups should open.
+CREATE TABLE IF NOT EXISTS seasons (
+  year INTEGER PRIMARY KEY,
+  entry_fee REAL NOT NULL,
+  registration_closes_at TEXT NOT NULL,
+  opened_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Who is playing in which season. Having a row means you're in.
+CREATE TABLE IF NOT EXISTS season_entries (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  season INTEGER NOT NULL REFERENCES seasons(year),
+  is_paid INTEGER NOT NULL DEFAULT 0,
+  is_eliminated INTEGER NOT NULL DEFAULT 0,
+  eliminated_week INTEGER,
+  joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (user_id, season)
 );

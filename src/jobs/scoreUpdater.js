@@ -13,13 +13,15 @@ async function updateScores() {
     // active games left) — but pending-pick resolution below must NOT
     // be gated on this, or picks on already-complete games would never
     // resolve in that situation.
+    const season = currentSeason();
     const { rows: activeGames } = query(
-      `SELECT * FROM games WHERE status != 'complete'`
+      `SELECT * FROM games WHERE season = $1 AND status != 'complete'`,
+      [season]
     );
 
     if (activeGames.length > 0) {
       const espnIds = activeGames.map(g => g.espn_id);
-      const liveScores = await fetchLiveScores(espnIds);
+      const liveScores = await fetchLiveScores(espnIds, season);
 
       for (const scoreData of liveScores) {
         query(
@@ -82,8 +84,8 @@ async function checkEliminations(season, weekNumber) {
      WHERE p.week_number = $1
        AND p.season = $2
        AND p.result = 'loss'
-       AND p.user_id NOT IN (
-         SELECT id FROM users WHERE is_eliminated = 1
+       AND p.user_id IN (
+         SELECT user_id FROM season_entries WHERE season = $2 AND is_eliminated = 0
        )`,
     [weekNumber, season]
   );
@@ -99,8 +101,9 @@ async function checkEliminations(season, weekNumber) {
     if (pendingPicks.length === 0) {
       // All picks settled and at least one loss — eliminate
       query(
-        `UPDATE users SET is_eliminated = 1, eliminated_week = $1 WHERE id = $2`,
-        [weekNumber, loser.user_id]
+        `UPDATE season_entries SET is_eliminated = 1, eliminated_week = $1
+         WHERE user_id = $2 AND season = $3`,
+        [weekNumber, loser.user_id, season]
       );
       console.log(`User ${loser.user_id} eliminated in week ${weekNumber}`);
     }
@@ -126,9 +129,9 @@ function checkMissingPicks(season) {
     if (new Date(week.last_kickoff) > now) continue; // still time to pick
 
     const { rows: missing } = query(
-      `SELECT id FROM users
-       WHERE is_eliminated = 0
-         AND id NOT IN (
+      `SELECT user_id AS id FROM season_entries
+       WHERE season = $2 AND is_eliminated = 0
+         AND user_id NOT IN (
            SELECT DISTINCT user_id FROM picks WHERE week_number = $1 AND season = $2
          )`,
       [week.week_number, season]
@@ -136,8 +139,9 @@ function checkMissingPicks(season) {
 
     for (const user of missing) {
       query(
-        `UPDATE users SET is_eliminated = 1, eliminated_week = $1 WHERE id = $2`,
-        [week.week_number, user.id]
+        `UPDATE season_entries SET is_eliminated = 1, eliminated_week = $1
+         WHERE user_id = $2 AND season = $3`,
+        [week.week_number, user.id, season]
       );
       console.log(`User ${user.id} auto-eliminated for not picking in week ${week.week_number}`);
     }

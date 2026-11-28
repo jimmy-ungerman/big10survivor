@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import SeasonBanner from '../components/SeasonBanner.jsx';
 import { useAuth } from '../App.jsx';
 import WeekPicker from '../components/WeekPicker.jsx';
 import WeekView from '../components/WeekView.jsx';
@@ -7,16 +8,22 @@ import PlanningSheet from '../components/PlanningSheet.jsx';
 import AdminPanel from '../components/AdminPanel.jsx';
 
 const TABS = [
-  { id: 'pick', label: 'Make Picks' },
-  { id: 'week', label: 'This Week' },
+  { id: 'pick', label: 'Make Picks', inSeason: true },
+  { id: 'week', label: 'This Week', inSeason: true },
   { id: 'standings', label: 'Standings' },
-  { id: 'plan', label: 'Plan' },
+  { id: 'plan', label: 'Plan', inSeason: true },
   { id: 'admin', label: 'Admin', adminOnly: true },
 ];
 
 export default function HomePage() {
   const { user, logout } = useAuth();
-  const [activeTab, setActiveTab] = useState('pick');
+  const [selectedTab, setActiveTab] = useState('pick');
+
+  // Once a season ends only the final standings (and admin tools) are left.
+  const tabs = TABS.filter(tab =>
+    (!tab.adminOnly || user?.isAdmin) && (!tab.inSeason || !user?.season?.over)
+  );
+  const activeTab = tabs.some(t => t.id === selectedTab) ? selectedTab : 'standings';
 
   return (
     <div className="min-h-screen bg-gray-950">
@@ -25,7 +32,7 @@ export default function HomePage() {
         <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <h1 className="text-xl font-bold text-white">Big Ten Survivor</h1>
-            {user?.isEliminated && (
+            {user?.isEliminated && !user.season.over && (
               <span className="bg-red-900/40 text-red-400 text-xs font-medium px-2 py-0.5 rounded-full border border-red-800">
                 Eliminated
               </span>
@@ -49,7 +56,7 @@ export default function HomePage() {
 
         {/* Tab bar */}
         <div className="max-w-4xl mx-auto px-4 flex gap-0 border-t border-gray-800">
-          {TABS.filter(tab => !tab.adminOnly || user?.isAdmin).map(tab => (
+          {tabs.map(tab => (
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
@@ -65,8 +72,10 @@ export default function HomePage() {
         </div>
       </header>
 
+      <SeasonBanner />
+
       {/* Eliminated banner */}
-      {user?.isEliminated && (
+      {user?.isEliminated && !user.season.over && (
         <div className="bg-red-950/50 border-b border-red-900 py-3">
           <div className="max-w-4xl mx-auto px-4 text-center text-red-400 text-sm">
             You were eliminated in Week {user.eliminatedWeek}. You can still view picks and standings.
@@ -75,7 +84,8 @@ export default function HomePage() {
       )}
 
       {/* Content */}
-      <main className="max-w-4xl mx-auto px-4 py-6">
+      {/* Keyed so the open tab reloads after joining */}
+      <main key={String(user?.joined)} className="max-w-4xl mx-auto px-4 py-6">
         {activeTab === 'pick' && <WeekPicker />}
         {activeTab === 'week' && <WeekView />}
         {activeTab === 'standings' && <Leaderboard />}

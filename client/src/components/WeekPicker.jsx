@@ -67,6 +67,7 @@ function TeamButton({ teamSide, teamName, teamAbbr, teamRank, isBigTen, isUsed, 
 
 export default function WeekPicker() {
   const { user } = useAuth();
+  const canPlay = user.joined && !user.isEliminated;
   const [games, setGames] = useState([]);
   const [week, setWeek] = useState(null);
   const [season, setSeason] = useState(null);
@@ -128,7 +129,7 @@ export default function WeekPicker() {
   }, [loadData]);
 
   const handlePick = async (gameId, pickedTeam) => {
-    if (user.isEliminated) return;
+    if (!canPlay) return;
     setSubmitting(true);
     setWarning('');
     try {
@@ -143,7 +144,7 @@ export default function WeekPicker() {
   };
 
   const handleDelete = async (pickId) => {
-    if (user.isEliminated) return;
+    if (!canPlay) return;
     setSubmitting(true);
     try {
       await api.deletePick(pickId);
@@ -210,7 +211,7 @@ export default function WeekPicker() {
       </div>
 
       {/* Pick status banner — red until at least one pick is locked in for the week */}
-      {!user.isEliminated && (
+      {canPlay && (
         myPicks.length > 0 ? (
           <div className="bg-green-950/50 border border-green-700 rounded-xl p-4 text-green-400 text-sm text-center font-medium">
             ✓ You've picked for Week {week}
@@ -253,7 +254,7 @@ export default function WeekPicker() {
                 <div className="text-xs text-gray-400">
                   {splitData.yesVotes} of {splitData.aliveCount} alive player{splitData.aliveCount !== 1 ? 's' : ''} voted yes
                 </div>
-                {!user.isEliminated && (
+                {canPlay && (
                   <div className="flex gap-2 flex-shrink-0">
                     <button
                       onClick={() => handleSplitVote(true)}
@@ -293,7 +294,7 @@ export default function WeekPicker() {
       )}
 
       {/* Warning banner */}
-      {(warning || needsDoublePick) && !user.isEliminated && (
+      {(warning || needsDoublePick) && canPlay && (
         <div className="bg-amber-950/50 border border-amber-700 rounded-xl p-4 text-amber-300 text-sm">
           {warning || `You only have ${teamsRemaining} teams remaining for ${weeksRemaining} weeks. You must double-pick every remaining week!`}
         </div>
@@ -314,7 +315,7 @@ export default function WeekPicker() {
           <div className="space-y-2">
             {myPicks.map(pick => {
               const kickoff = new Date(pick.commence_time);
-              const canDelete = !user.isEliminated && new Date() < kickoff && pick.result === 'pending';
+              const canDelete = canPlay && new Date() < kickoff && pick.result === 'pending';
               const resultColors = {
                 win: 'text-green-400',
                 loss: 'text-red-400',
@@ -426,7 +427,7 @@ export default function WeekPicker() {
                   isBigTen={game.away_is_big_ten}
                   isUsed={awayUsed}
                   isSelected={myPick?.picked_team === 'away'}
-                  isGameLocked={isLocked}
+                  isGameLocked={isLocked || !canPlay}
                   isGameComplete={isComplete}
                   isDoubleCapped={atDoubleCap}
                   onSelect={(side) => handlePick(game.id, side)}
@@ -446,7 +447,7 @@ export default function WeekPicker() {
                   isBigTen={game.home_is_big_ten}
                   isUsed={homeUsed}
                   isSelected={myPick?.picked_team === 'home'}
-                  isGameLocked={isLocked}
+                  isGameLocked={isLocked || !canPlay}
                   isGameComplete={isComplete}
                   isDoubleCapped={atDoubleCap}
                   onSelect={(side) => handlePick(game.id, side)}

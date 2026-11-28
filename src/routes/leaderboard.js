@@ -3,7 +3,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { query } from '../db/index.js';
 import { normalizeBigTenName, BIG_TEN_TEAMS } from '../services/espn.js';
 import { currentSeason as getSeason, getCurrentWeek } from '../services/schedule.js';
-import { ENTRY_FEE } from '../config.js';
+import { getSeasonState } from '../services/season.js';
 
 const router = Router();
 
@@ -11,13 +11,20 @@ const TOTAL_BIG_TEN_TEAMS = 18;
 const TOTAL_WEEKS = 13;
 
 router.get('/', requireAuth, (req, res) => {
-  const { rows: users } = query(
-    'SELECT id, username, full_name, is_admin, is_eliminated, eliminated_week, is_paid, must_change_password, created_at FROM users ORDER BY created_at ASC'
-  );
-
   // Current week/season — derived from the DB (see services/schedule.js)
   const currentSeason = getSeason();
   const currentWeek = getCurrentWeek(currentSeason);
+  const { entryFee, over } = getSeasonState();
+
+  // Only players who joined this season
+  const { rows: users } = query(
+    `SELECT u.id, u.username, u.full_name, u.is_admin, u.must_change_password,
+            e.is_eliminated, e.eliminated_week, e.is_paid
+     FROM users u
+     JOIN season_entries e ON e.user_id = u.id AND e.season = $1
+     ORDER BY u.created_at ASC`,
+    [currentSeason]
+  );
 
   const leaderboard = users.map(user => {
     // Get all picks for this season
@@ -129,9 +136,9 @@ router.get('/', requireAuth, (req, res) => {
     return b.weeksSurvived - a.weeksSurvived;
   });
 
-  const totalPot = users.length * ENTRY_FEE;
+  const totalPot = users.length * entryFee;
 
-  res.json({ leaderboard, currentWeek, season: currentSeason, totalPot, entryFee: ENTRY_FEE });
+  res.json({ leaderboard, currentWeek, season: currentSeason, seasonOver: over, totalPot, entryFee });
 });
 
 export default router;
