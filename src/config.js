@@ -1,3 +1,6 @@
+// The survivor pool runs across the 13-week regular season.
+export const REGULAR_SEASON_WEEKS = 13;
+
 // These two only seed the first season row (see migrateToSeasons in db/index.js).
 // Later seasons get their entry fee and sign-up deadline from the Admin tab.
 
