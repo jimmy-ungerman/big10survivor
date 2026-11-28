@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { requireAdmin } from '../middleware/auth.js';
 import { query } from '../db/index.js';
 import { currentSeason, getCurrentWeek, seedSchedule } from '../services/schedule.js';
-import { addEntry, getEntry, getSeasonState } from '../services/season.js';
+import { addEntry, getEntry, getSeasonState, lastEntryTime } from '../services/season.js';
 
 const router = Router();
 
@@ -94,6 +94,10 @@ router.post('/seasons', requireAdmin, async (req, res) => {
   const deadline = new Date(closesAt || firstKickoff);
   if (Number.isNaN(deadline.getTime()) || deadline <= new Date()) {
     return res.status(400).json({ error: 'Sign-up deadline must be a time in the future' });
+  }
+  const cutoff = lastEntryTime(year);
+  if (cutoff && deadline > cutoff) {
+    return res.status(400).json({ error: "Sign-ups can't close after the last week 1 kickoff" });
   }
 
   query(

@@ -1,4 +1,5 @@
 import { query } from '../db/index.js';
+import { REGULAR_SEASON_WEEKS } from '../config.js';
 
 // The current season is the newest row in `seasons`, which only changes when an
 // admin opens the next one — never just because the calendar year rolled over.
@@ -10,16 +11,18 @@ export function currentSeason() {
   return getSeasonRow().year;
 }
 
-// Over once every game is final. The calendar check covers a cancelled game that
+// Over once every week is loaded and every game is final. A week ESPN failed to
+// return has no rows yet, so without the week count a partly loaded schedule
+// would look finished. The calendar check covers a cancelled game that
 // never reaches "complete", which would otherwise block opening the next season.
 export function isSeasonOver(year, now = new Date()) {
   if (now.getFullYear() > year) return true;
   const { rows } = query(
-    `SELECT COUNT(*) AS total, SUM(status != 'complete') AS unfinished
+    `SELECT COUNT(DISTINCT week_number) AS weeks, SUM(status != 'complete') AS unfinished
      FROM games WHERE season = $1`,
     [year]
   );
-  return rows[0].total > 0 && rows[0].unfinished === 0;
+  return rows[0].weeks >= REGULAR_SEASON_WEEKS && rows[0].unfinished === 0;
 }
 
 // Whoever is still alive wins; several survivors share it. If everyone went out,
@@ -41,16 +44,31 @@ export function getWinners(year) {
   return winners.map(r => r.full_name || r.username);
 }
 
+// Week 1's last kickoff. After it nobody can submit a week 1 pick, so a new
+// entry would be eliminated straight away. Undefined until week 1 is loaded.
+export function lastEntryTime(year) {
+  const { rows } = query(
+    'SELECT commence_time FROM games WHERE season = $1 AND week_number = 1',
+    [year]
+  );
+  if (rows.length === 0) return undefined;
+  return new Date(Math.max(...rows.map(r => Date.parse(r.commence_time))));
+}
+
 export function getSeasonState(now = new Date()) {
   const row = getSeasonRow();
   const over = isSeasonOver(row.year, now);
+  // The admin's deadline, capped in case it (or a moved kickoff) lands too late.
+  const cutoff = lastEntryTime(row.year);
+  let closesAt = row.registration_closes_at;
+  if (cutoff && cutoff < new Date(closesAt)) closesAt = cutoff.toISOString();
   return {
     year: row.year,
     entryFee: row.entry_fee,
-    closesAt: row.registration_closes_at,
+    closesAt,
     over,
     winners: over ? getWinners(row.year) : [],
-    registrationOpen: !over && now < new Date(row.registration_closes_at),
+    registrationOpen: !over && now < new Date(closesAt),
   };
 }
 
