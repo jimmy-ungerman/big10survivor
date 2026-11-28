@@ -55,7 +55,7 @@ export default function RegisterPage() {
 
           <div className="bg-gray-900 border border-gray-800 rounded-xl p-8 text-center">
             <p className="text-gray-300">
-              Registration for this season has been locked. No new accounts can be created.
+              No new accounts can be created right now. Sign-ups open again about a month before kickoff.
             </p>
             <div className="mt-6 text-sm text-gray-400">
               Already have an account?{' '}

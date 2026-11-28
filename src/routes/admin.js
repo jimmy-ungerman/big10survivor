@@ -2,7 +2,8 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { requireAdmin } from '../middleware/auth.js';
 import { query } from '../db/index.js';
-import { currentSeason, getCurrentWeek } from '../services/schedule.js';
+import { currentSeason, getCurrentWeek, seedSchedule } from '../services/schedule.js';
+import { addEntry, getEntry, getSeasonState } from '../services/season.js';
 
 const router = Router();
 
@@ -15,7 +16,10 @@ router.get('/missing-picks', requireAdmin, (req, res) => {
   const week = req.query.week ? Number(req.query.week) : getCurrentWeek(season);
 
   const { rows: users } = query(
-    'SELECT id, username, full_name FROM users WHERE is_eliminated = 0 ORDER BY username ASC'
+    `SELECT u.id, u.username, u.full_name FROM users u
+     JOIN season_entries e ON e.user_id = u.id AND e.season = $1
+     WHERE e.is_eliminated = 0 ORDER BY u.username ASC`,
+    [season]
   );
 
   const { rows: picks } = query(
@@ -57,6 +61,78 @@ router.get('/missing-picks', requireAdmin, (req, res) => {
   });
 });
 
+// Open next year's pool. Pulls that schedule from ESPN first, so a season can't
+// be opened before there are games to pick.
+router.post('/seasons', requireAdmin, async (req, res) => {
+  const current = getSeasonState();
+  if (!current.over) {
+    return res.status(400).json({ error: `The ${current.year} season isn't over yet` });
+  }
+
+  const { entryFee, closesAt } = req.body;
+  if (typeof entryFee !== 'number' || !Number.isFinite(entryFee) || entryFee < 0) {
+    return res.status(400).json({ error: 'Entry fee must be a number, 0 or more' });
+  }
+
+  const year = current.year + 1;
+  try {
+    await seedSchedule(year);
+  } catch (err) {
+    console.error('Open season schedule seed failed:', err);
+    return res.status(502).json({ error: `Could not load the ${year} schedule` });
+  }
+
+  const firstKickoff = query(
+    'SELECT MIN(commence_time) AS t FROM games WHERE season = $1',
+    [year]
+  ).rows[0].t;
+  if (!firstKickoff) {
+    return res.status(400).json({ error: `ESPN has no ${year} games yet — try again later` });
+  }
+
+  // Sign-ups close at the first kickoff unless the admin picked another time.
+  const deadline = new Date(closesAt || firstKickoff);
+  if (Number.isNaN(deadline.getTime()) || deadline <= new Date()) {
+    return res.status(400).json({ error: 'Sign-up deadline must be a time in the future' });
+  }
+
+  query(
+    `INSERT INTO seasons (year, entry_fee, registration_closes_at) VALUES ($1, $2, $3)
+     ON CONFLICT(year) DO NOTHING`,
+    [year, entryFee, deadline.toISOString()]
+  );
+  res.json({ season: getSeasonState() });
+});
+
+// Accounts that aren't playing this season — so the admin can still add them
+// after the deadline, or reset their password.
+router.get('/not-joined', requireAdmin, (req, res) => {
+  const { rows } = query(
+    `SELECT id, username, full_name FROM users
+     WHERE id NOT IN (SELECT user_id FROM season_entries WHERE season = $1)
+     ORDER BY username ASC`,
+    [currentSeason()]
+  );
+  res.json({
+    users: rows.map(u => ({ id: u.id, username: u.username, fullName: u.full_name })),
+  });
+});
+
+router.post('/users/:id/join', requireAdmin, (req, res) => {
+  const season = getSeasonState();
+  if (season.over) {
+    return res.status(400).json({ error: `The ${season.year} season is over` });
+  }
+
+  const { rows } = query('SELECT id FROM users WHERE id = $1', [req.params.id]);
+  if (rows.length === 0) {
+    return res.status(404).json({ error: 'User not found' });
+  }
+
+  addEntry(rows[0].id, season.year);
+  res.json({ ok: true });
+});
+
 // Manually create an account (for people who registered out-of-band after the
 // registration lock). They log in with the temp password and are forced to
 // change it on first login (must_change_password = 1).
@@ -88,10 +164,14 @@ router.post('/users', requireAdmin, async (req, res) => {
   const passwordHash = await bcrypt.hash(tempPassword, 10);
 
   const result = query(
-    `INSERT INTO users (username, password_hash, full_name, is_admin, is_paid, must_change_password)
-     VALUES ($1, $2, $3, 0, $4, 1)`,
-    [username, passwordHash, trimmedFullName, isPaid ? 1 : 0]
+    `INSERT INTO users (username, password_hash, full_name, is_admin, must_change_password)
+     VALUES ($1, $2, $3, 0, 1)`,
+    [username, passwordHash, trimmedFullName]
   );
+
+  // Off-season there's nothing to join — they opt in when the next one opens.
+  const season = getSeasonState();
+  if (!season.over) addEntry(result.lastInsertRowid, season.year, { isPaid });
 
   res.json({
     user: {
@@ -136,12 +216,15 @@ router.patch('/users/:id/paid', requireAdmin, (req, res) => {
     return res.status(400).json({ error: 'paid must be a boolean' });
   }
 
-  const { rows } = query('SELECT id FROM users WHERE id = $1', [id]);
-  if (rows.length === 0) {
-    return res.status(404).json({ error: 'User not found' });
+  const season = currentSeason();
+  if (!getEntry(Number(id), season)) {
+    return res.status(404).json({ error: `Player isn't in the ${season} pool` });
   }
 
-  query('UPDATE users SET is_paid = $1 WHERE id = $2', [paid ? 1 : 0, id]);
+  query(
+    'UPDATE season_entries SET is_paid = $1 WHERE user_id = $2 AND season = $3',
+    [paid ? 1 : 0, id, season]
+  );
   res.json({ ok: true, id: Number(id), isPaid: paid });
 });
 

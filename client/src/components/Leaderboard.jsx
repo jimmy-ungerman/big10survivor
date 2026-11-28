@@ -67,6 +67,7 @@ export default function Leaderboard() {
   const [leaderboard, setLeaderboard] = useState([]);
   const [currentWeek, setCurrentWeek] = useState(null);
   const [season, setSeason] = useState(null);
+  const [seasonOver, setSeasonOver] = useState(false);
   const [totalPot, setTotalPot] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -83,6 +84,7 @@ export default function Leaderboard() {
         setLeaderboard(data.leaderboard || []);
         setCurrentWeek(data.currentWeek);
         setSeason(data.season);
+        setSeasonOver(data.seasonOver);
         setTotalPot(data.totalPot);
       } catch (err) {
         setError('Failed to load standings');
@@ -235,7 +237,7 @@ export default function Leaderboard() {
                 ))}
               </div>
             )}
-            {player.currentWeekPicks.length === 0 && !player.isEliminated && (
+            {player.currentWeekPicks.length === 0 && !player.isEliminated && !seasonOver && (
               <div className="text-xs text-gray-600 mt-1">No picks yet this week</div>
             )}
 
@@ -288,9 +290,9 @@ export default function Leaderboard() {
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
-        <h2 className="text-xl font-bold text-white">Still Alive</h2>
+        <h2 className="text-xl font-bold text-white">{seasonOver ? 'Final Standings' : 'Still Alive'}</h2>
         <div className="text-right">
-          <span className="text-sm text-gray-500">Week {currentWeek} · {season}</span>
+          <span className="text-sm text-gray-500">{seasonOver ? `${season} Season` : `Week ${currentWeek} · ${season}`}</span>
           {totalPot != null && (
             <div className="text-sm font-semibold text-green-400">
               ${totalPot.toLocaleString()} total pot
@@ -301,7 +303,7 @@ export default function Leaderboard() {
 
       {activePlayers.length === 0 && eliminatedPlayers.length === 0 && (
         <div className="text-center py-12 text-gray-500">
-          No players registered yet.
+          No one has joined the {season} pool yet.
         </div>
       )}
 

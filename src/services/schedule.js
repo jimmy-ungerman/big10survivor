@@ -1,13 +1,12 @@
 import cron from 'node-cron';
 import { query } from '../db/index.js';
 import { getFullSchedule } from './espn.js';
+import { currentSeason } from './season.js';
+
+export { currentSeason };
 
 // The survivor pool runs across the 13-week regular season.
 const REGULAR_SEASON_WEEKS = 13;
-
-export function currentSeason() {
-  return new Date().getFullYear();
-}
 
 export function seasonIsSeeded(season) {
   const { rows } = query('SELECT COUNT(*) AS n FROM games WHERE season = $1', [season]);

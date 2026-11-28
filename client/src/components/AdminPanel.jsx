@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../api/index.js';
+import { useAuth } from '../App.jsx';
+import OpenSeasonForm from './OpenSeasonForm.jsx';
 
 function generateTempPassword() {
   const chars = 'abcdefghijkmnpqrstuvwxyz23456789';
@@ -155,6 +157,9 @@ function MissingPicksReport() {
 }
 
 export default function AdminPanel() {
+  const { user } = useAuth();
+  const { season } = user;
+  const [notJoined, setNotJoined] = useState([]);
   const [players, setPlayers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -169,13 +174,26 @@ export default function AdminPanel() {
   const [resetResult, setResetResult] = useState(null); // { id, username, tempPassword }
 
   const refresh = () =>
-    api.getLeaderboard()
-      .then(data => setPlayers(data.leaderboard || []))
+    Promise.all([api.getLeaderboard(), api.getNotJoined()])
+      .then(([board, others]) => {
+        setPlayers(board.leaderboard || []);
+        setNotJoined(others.users || []);
+      })
       .catch(() => setError('Failed to load players'));
 
   useEffect(() => {
     refresh().finally(() => setLoading(false));
-  }, []);
+  }, [season.year]);
+
+  const addToSeason = async (player) => {
+    setError('');
+    try {
+      await api.addToSeason(player.id);
+      await refresh();
+    } catch (err) {
+      setError(err.message || `Failed to add ${player.username}`);
+    }
+  };
 
   const createPlayer = async (e) => {
     e.preventDefault();
@@ -276,7 +294,7 @@ export default function AdminPanel() {
         </div>
       )}
 
-      <MissingPicksReport />
+      {season.over ? <OpenSeasonForm /> : <MissingPicksReport />}
 
       {/* Add a player manually (for people who paid/picked after registration locked) */}
       <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
@@ -345,6 +363,45 @@ export default function AdminPanel() {
           </div>
         )}
       </div>
+
+      {notJoined.length > 0 && (
+        <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+          <h3 className="text-sm font-semibold text-white mb-3">
+            Not in the {season.year} pool ({notJoined.length})
+          </h3>
+          <ul className="space-y-3">
+            {notJoined.map(player => (
+              <li key={player.id} className="space-y-2">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="text-sm">
+                    <span className="text-white font-medium">{player.username}</span>
+                    <span className="text-gray-500 ml-1.5">{player.fullName}</span>
+                  </div>
+                  <div className="flex gap-2">
+                    {!season.over && (
+                      <button
+                        onClick={() => addToSeason(player)}
+                        className="text-xs px-3 py-1.5 rounded border border-blue-800 text-blue-400 hover:bg-blue-950/40 transition-colors whitespace-nowrap"
+                      >
+                        Add to {season.year}
+                      </button>
+                    )}
+                    <ResetButton
+                      player={player}
+                      confirmReset={confirmReset}
+                      resetting={resetting}
+                      onReset={() => resetPassword(player)}
+                    />
+                  </div>
+                </div>
+                {resetResult?.id === player.id && (
+                  <ResetResultBanner result={resetResult} onDismiss={() => setResetResult(null)} />
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Mobile: stacked cards */}
       <div className="space-y-2 sm:hidden">

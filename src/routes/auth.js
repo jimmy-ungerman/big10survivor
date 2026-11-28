@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { query } from '../db/index.js';
 import { requireAuth } from '../middleware/auth.js';
-import { REGISTRATION_CLOSES_AT, registrationClosed } from '../config.js';
+import { addEntry, getSeasonState, userPayload } from '../services/season.js';
 
 const router = Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-me';
@@ -16,11 +16,12 @@ const COOKIE_OPTS = {
 };
 
 router.get('/registration-status', (req, res) => {
-  res.json({ open: !registrationClosed(), closesAt: REGISTRATION_CLOSES_AT.toISOString() });
+  const season = getSeasonState();
+  res.json({ open: season.registrationOpen, closesAt: season.closesAt, season: season.year });
 });
 
 router.post('/register', async (req, res) => {
-  if (registrationClosed()) {
+  if (!getSeasonState().registrationOpen) {
     return res.status(403).json({ error: 'Registration is closed — sign-ups have been locked for the season' });
   }
 
@@ -62,14 +63,18 @@ router.post('/register', async (req, res) => {
 
   const userId = result.lastInsertRowid;
 
+  // Signing up also joins the season that's open.
+  addEntry(userId, getSeasonState().year);
+
   const token = jwt.sign(
-    { userId, username, isAdmin: isAdmin === 1 },
+    { userId: Number(userId), username, isAdmin: isAdmin === 1 },
     JWT_SECRET,
     { expiresIn: '7d' }
   );
 
   res.cookie('token', token, COOKIE_OPTS);
-  res.json({ user: { id: userId, username, fullName: trimmedFullName, isAdmin: isAdmin === 1 } });
+  const user = query('SELECT * FROM users WHERE id = $1', [userId]).rows[0];
+  res.json({ user: userPayload(user) });
 });
 
 router.post('/login', async (req, res) => {
@@ -98,17 +103,7 @@ router.post('/login', async (req, res) => {
   );
 
   res.cookie('token', token, COOKIE_OPTS);
-  res.json({
-    user: {
-      id: user.id,
-      username: user.username,
-      fullName: user.full_name,
-      isAdmin: user.is_admin === 1,
-      isEliminated: user.is_eliminated === 1,
-      eliminatedWeek: user.eliminated_week,
-      mustChangePassword: user.must_change_password === 1,
-    }
-  });
+  res.json({ user: userPayload(user) });
 });
 
 // Set a new password. Only usable while the account is flagged must_change_password
@@ -157,17 +152,7 @@ router.get('/me', (req, res) => {
     const user = rows[0];
     if (!user) return res.status(404).json({ error: 'User not found' });
 
-    res.json({
-      user: {
-        id: user.id,
-        username: user.username,
-        fullName: user.full_name,
-        isAdmin: user.is_admin === 1,
-        isEliminated: user.is_eliminated === 1,
-        eliminatedWeek: user.eliminated_week,
-        mustChangePassword: user.must_change_password === 1,
-      }
-    });
+    res.json({ user: userPayload(user) });
   } catch {
     return res.status(401).json({ error: 'Invalid token' });
   }
