@@ -79,7 +79,7 @@ export function isSeasonOver(year, now = new Date()) {
 
 // The champion if there is one. Otherwise whoever is still alive wins; several
 // survivors share it. If everyone went out, the players who lasted longest do.
-export function getWinners(year) {
+function winnerRows(year) {
   const champion = getChampion(year);
   const { rows } = query(
     `SELECT u.id, u.username, u.full_name, e.is_eliminated, e.eliminated_week
@@ -95,7 +95,15 @@ export function getWinners(year) {
     const lastWeek = Math.max(...rows.map(r => r.eliminated_week));
     winners = rows.filter(r => r.eliminated_week === lastWeek);
   }
-  return winners.map(r => r.full_name || r.username);
+  return winners;
+}
+
+export function getWinners(year) {
+  return winnerRows(year).map(r => r.full_name || r.username);
+}
+
+export function getWinnerIds(year) {
+  return winnerRows(year).map(r => r.id);
 }
 
 // Week 1's last kickoff. After it nobody can submit a week 1 pick, so a new
