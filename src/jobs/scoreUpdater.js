@@ -3,6 +3,7 @@ import { query } from '../db/index.js';
 import { fetchLiveScores } from '../services/espn.js';
 import { calculateResult } from '../services/results.js';
 import { currentSeason } from '../services/schedule.js';
+import { getChampion, reinstateChampion } from '../services/season.js';
 
 async function updateScores() {
   try {
@@ -70,7 +71,11 @@ async function updateScores() {
 
     // Also eliminate anyone still active who never submitted a pick, once
     // every game in their week has kicked off (so there's no chance left to).
-    checkMissingPicks(currentSeason());
+    checkMissingPicks(season);
+
+    // The last one standing has nothing left to play for, so undo anything
+    // recorded against them since they won.
+    reinstateChampion(season);
   } catch (err) {
     console.error('Score updater error:', err);
   }
@@ -119,7 +124,8 @@ function checkMissingPicks(season) {
     `SELECT week_number, MAX(commence_time) AS last_kickoff
      FROM games
      WHERE season = $1
-     GROUP BY week_number`,
+     GROUP BY week_number
+     ORDER BY week_number`,
     [season]
   );
 
@@ -127,6 +133,7 @@ function checkMissingPicks(season) {
 
   for (const week of weeks) {
     if (new Date(week.last_kickoff) > now) continue; // still time to pick
+    if (getChampion(season, now) !== null) return; // pool already won
 
     const { rows: missing } = query(
       `SELECT user_id AS id FROM season_entries

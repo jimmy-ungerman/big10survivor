@@ -3,7 +3,14 @@ import { api } from '../api/index.js';
 import { useAuth } from '../App.jsx';
 import { BIG_TEN_TEAMS } from '../../../shared/bigTenTeams.js';
 
-function StatusIcon({ player }) {
+function StatusIcon({ player, seasonOver }) {
+  if (seasonOver && !player.isEliminated) {
+    return (
+      <span className="text-xs text-amber-300 bg-amber-950/40 border border-amber-800 px-2 py-0.5 rounded font-medium">
+        WINNER
+      </span>
+    );
+  }
   if (player.isEliminated) {
     return (
       <span className="text-xs text-red-400 bg-red-950/50 border border-red-800 px-2 py-0.5 rounded font-medium">
@@ -271,14 +278,14 @@ export default function Leaderboard() {
 
           {/* Right: status + weeks survived */}
           <div className="flex flex-col items-end gap-1 flex-shrink-0">
-            <StatusIcon player={player} />
-            {!player.isEliminated && (
+            <StatusIcon player={player} seasonOver={seasonOver} />
+            {!player.isEliminated && !seasonOver && (
               <div className="text-xs text-gray-600">{player.teamsRemaining} teams left</div>
             )}
           </div>
         </div>
 
-        {player.needsDoublePick && !player.isEliminated && (
+        {player.needsDoublePick && !player.isEliminated && !seasonOver && (
           <div className="mt-2 text-xs text-amber-400 bg-amber-950/30 border border-amber-800 rounded px-3 py-1.5">
             Must double-pick every remaining week
           </div>
