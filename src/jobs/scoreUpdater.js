@@ -106,7 +106,8 @@ export function applyEliminations(season, resolvedWeeks, now = new Date()) {
 }
 
 function checkEliminations(season, weekNumber) {
-  // Find users who have a loss this week and aren't already eliminated
+  // Find users who have a loss this week and aren't already out by then. A late
+  // result can move an elimination to an earlier week than first recorded.
   const { rows: losers } = query(
     `SELECT DISTINCT p.user_id
      FROM picks p
@@ -114,7 +115,8 @@ function checkEliminations(season, weekNumber) {
        AND p.season = $2
        AND p.result = 'loss'
        AND p.user_id IN (
-         SELECT user_id FROM season_entries WHERE season = $2 AND is_eliminated = 0
+         SELECT user_id FROM season_entries
+         WHERE season = $2 AND (is_eliminated = 0 OR eliminated_week > $1)
        )`,
     [weekNumber, season]
   );

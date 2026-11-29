@@ -13,8 +13,9 @@ export function currentSeason() {
 
 // The sole player who outlasted everyone else, as a user id, or null while the
 // pool is still undecided. Decided by the week the last opponent went out: once
-// every game that week has kicked off and the survivor's picks all won, nothing
-// later (skipping a week, a loss) can take the title away.
+// every game that week has kicked off and the survivor has won every pick up to
+// and including it, nothing later (skipping a week, a loss) can take the title
+// away. An earlier pick still pending or lost means it isn't theirs yet.
 export function getChampion(year, now = new Date()) {
   // Furthest-surviving first; still alive (NULL) outranks any elimination week.
   const { rows } = query(
@@ -36,10 +37,10 @@ export function getChampion(year, now = new Date()) {
   if (lastKickoff.length === 0 || Math.max(...lastKickoff) > now.getTime()) return null;
 
   const { rows: picks } = query(
-    'SELECT result FROM picks WHERE user_id = $1 AND season = $2 AND week_number = $3',
+    'SELECT week_number, result FROM picks WHERE user_id = $1 AND season = $2 AND week_number <= $3',
     [leader.user_id, year, week]
   );
-  const survived = picks.length > 0 && picks.every(p => p.result === 'win');
+  const survived = picks.some(p => p.week_number === week) && picks.every(p => p.result === 'win');
   return survived ? leader.user_id : null;
 }
 
