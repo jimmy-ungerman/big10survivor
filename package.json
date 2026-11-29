@@ -1,6 +1,6 @@
 {
   "name": "big10survivor",
-  "version": "1.16.6",
+  "version": "1.16.7",
   "type": "module",
   "scripts": {
     "dev": "concurrently \"node src/index.js\" \"vite\"",
