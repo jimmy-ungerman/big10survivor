@@ -64,14 +64,7 @@ async function updateScores() {
     }
 
     // Check for eliminations after resolving picks
-    for (const weekKey of resolvedWeeks) {
-      const [season, weekNumber] = weekKey.split('-').map(Number);
-      await checkEliminations(season, weekNumber);
-    }
-
-    // Also eliminate anyone still active who never submitted a pick, once
-    // every game in their week has kicked off (so there's no chance left to).
-    checkMissingPicks(season);
+    applyEliminations(season, resolvedWeeks);
 
     // The last one standing has nothing left to play for, so undo anything
     // recorded against them since they won.
@@ -81,7 +74,38 @@ async function updateScores() {
   }
 }
 
-async function checkEliminations(season, weekNumber) {
+// Applies losses and missed picks one week at a time, oldest first. A run that
+// catches up on several weeks must settle an earlier week before a later one can
+// decide the champion.
+export function applyEliminations(season, resolvedWeeks, now = new Date()) {
+  // Picks resolved for any other season have no champion to protect.
+  for (const weekKey of resolvedWeeks) {
+    const [pickSeason, weekNumber] = weekKey.split('-').map(Number);
+    if (pickSeason !== season) checkEliminations(pickSeason, weekNumber);
+  }
+
+  const { rows: weeks } = query(
+    `SELECT week_number, MAX(commence_time) AS last_kickoff
+     FROM games
+     WHERE season = $1
+     GROUP BY week_number
+     ORDER BY week_number`,
+    [season]
+  );
+
+  for (const week of weeks) {
+    if (getChampion(season, now) !== null) return; // pool already won
+    if (resolvedWeeks.has(`${season}-${week.week_number}`)) {
+      checkEliminations(season, week.week_number);
+    }
+    // Once every game in the week has kicked off there's no chance left to pick.
+    if (new Date(week.last_kickoff) <= now) {
+      eliminateMissingPicks(season, week.week_number);
+    }
+  }
+}
+
+function checkEliminations(season, weekNumber) {
   // Find users who have a loss this week and aren't already eliminated
   const { rows: losers } = query(
     `SELECT DISTINCT p.user_id
@@ -116,42 +140,25 @@ async function checkEliminations(season, weekNumber) {
 }
 
 // A player who never submits a pick for a week isn't caught by checkEliminations
-// (which only looks at losses on existing pick rows). Once the last game of a
-// week has kicked off, nobody can submit a pick for it anymore, so any active
-// user with zero picks for that week has effectively picked nothing and is out.
-function checkMissingPicks(season) {
-  const { rows: weeks } = query(
-    `SELECT week_number, MAX(commence_time) AS last_kickoff
-     FROM games
-     WHERE season = $1
-     GROUP BY week_number
-     ORDER BY week_number`,
-    [season]
+// (which only looks at losses on existing pick rows). Any active user with zero
+// picks for a week that has fully kicked off has effectively picked nothing.
+function eliminateMissingPicks(season, weekNumber) {
+  const { rows: missing } = query(
+    `SELECT user_id AS id FROM season_entries
+     WHERE season = $2 AND is_eliminated = 0
+       AND user_id NOT IN (
+         SELECT DISTINCT user_id FROM picks WHERE week_number = $1 AND season = $2
+       )`,
+    [weekNumber, season]
   );
 
-  const now = new Date();
-
-  for (const week of weeks) {
-    if (new Date(week.last_kickoff) > now) continue; // still time to pick
-    if (getChampion(season, now) !== null) return; // pool already won
-
-    const { rows: missing } = query(
-      `SELECT user_id AS id FROM season_entries
-       WHERE season = $2 AND is_eliminated = 0
-         AND user_id NOT IN (
-           SELECT DISTINCT user_id FROM picks WHERE week_number = $1 AND season = $2
-         )`,
-      [week.week_number, season]
+  for (const user of missing) {
+    query(
+      `UPDATE season_entries SET is_eliminated = 1, eliminated_week = $1
+       WHERE user_id = $2 AND season = $3`,
+      [weekNumber, user.id, season]
     );
-
-    for (const user of missing) {
-      query(
-        `UPDATE season_entries SET is_eliminated = 1, eliminated_week = $1
-         WHERE user_id = $2 AND season = $3`,
-        [week.week_number, user.id, season]
-      );
-      console.log(`User ${user.id} auto-eliminated for not picking in week ${week.week_number}`);
-    }
+    console.log(`User ${user.id} auto-eliminated for not picking in week ${weekNumber}`);
   }
 }
 

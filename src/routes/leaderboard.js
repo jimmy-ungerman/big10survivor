@@ -3,7 +3,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { query } from '../db/index.js';
 import { normalizeBigTenName, BIG_TEN_TEAMS } from '../services/espn.js';
 import { currentSeason as getSeason, getCurrentWeek } from '../services/schedule.js';
-import { getSeasonState } from '../services/season.js';
+import { getSeasonState, getWinnerIds } from '../services/season.js';
 
 const router = Router();
 
@@ -15,6 +15,10 @@ router.get('/', requireAuth, (req, res) => {
   const currentSeason = getSeason();
   const currentWeek = getCurrentWeek(currentSeason);
   const { entryFee, over } = getSeasonState();
+
+  // Co-winners can all have been eliminated in the same week; they still won, so
+  // once the season is over they aren't reported as eliminated.
+  const winnerIds = new Set(over ? getWinnerIds(currentSeason) : []);
 
   // Only players who joined this season
   const { rows: users } = query(
@@ -113,7 +117,7 @@ router.get('/', requireAuth, (req, res) => {
       username: user.username,
       fullName: req.user.isAdmin ? user.full_name : undefined,
       isAdmin: user.is_admin === 1,
-      isEliminated: user.is_eliminated === 1,
+      isEliminated: user.is_eliminated === 1 && !winnerIds.has(user.id),
       eliminatedWeek: user.eliminated_week,
       eliminationPicks,
       isPaid: user.is_paid === 1,
