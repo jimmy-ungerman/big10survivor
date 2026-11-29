@@ -1,6 +1,6 @@
 import { query } from '../db/index.js';
 import { isBigTenTeam, normalizeBigTenName } from './espn.js';
-import { currentSeason, getEntry } from './season.js';
+import { currentSeason, getEntry, isSeasonOver } from './season.js';
 
 const TOTAL_BIG_TEN_TEAMS = 18;
 const TOTAL_WEEKS = 13;
@@ -42,6 +42,9 @@ export function submitPick({ userId, gameId, pickedTeam }) {
   // Check user is playing this season and still alive
   if (game.season !== currentSeason()) {
     throw new PickError(400, 'That game is not part of the current season');
+  }
+  if (isSeasonOver(game.season, now)) {
+    throw new PickError(400, `The ${game.season} season is over`);
   }
   const entry = getEntry(userId, game.season);
   if (!entry) {

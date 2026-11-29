@@ -11,12 +11,64 @@ export function currentSeason() {
   return getSeasonRow().year;
 }
 
-// Over once every week is loaded and every game is final. A week ESPN failed to
+// The sole player who outlasted everyone else, as a user id, or null while the
+// pool is still undecided. Decided by the week the last opponent went out: once
+// every game that week has kicked off and the survivor's picks all won, nothing
+// later (skipping a week, a loss) can take the title away.
+export function getChampion(year, now = new Date()) {
+  // Furthest-surviving first; still alive (NULL) outranks any elimination week.
+  const { rows } = query(
+    `SELECT user_id, CASE WHEN is_eliminated = 1 THEN eliminated_week END AS out_week
+     FROM season_entries WHERE season = $1
+     ORDER BY out_week IS NULL DESC, out_week DESC LIMIT 2`,
+    [year]
+  );
+  const [leader, runnerUp] = rows;
+  // No contest with one entrant, two still alive, or a tie for last standing.
+  if (!runnerUp || runnerUp.out_week === null) return null;
+  if (leader.out_week !== null && leader.out_week <= runnerUp.out_week) return null;
+
+  const week = runnerUp.out_week;
+  const lastKickoff = query(
+    'SELECT commence_time FROM games WHERE season = $1 AND week_number = $2',
+    [year, week]
+  ).rows.map(g => Date.parse(g.commence_time));
+  if (lastKickoff.length === 0 || Math.max(...lastKickoff) > now.getTime()) return null;
+
+  const { rows: picks } = query(
+    'SELECT result FROM picks WHERE user_id = $1 AND season = $2 AND week_number = $3',
+    [leader.user_id, year, week]
+  );
+  const survived = picks.length > 0 && picks.every(p => p.result === 'win');
+  return survived ? leader.user_id : null;
+}
+
+// Clears any elimination recorded against the champion after they had already won.
+export function reinstateChampion(year, now = new Date()) {
+  const userId = getChampion(year, now);
+  if (userId === null) return;
+  const { rows } = query(
+    `UPDATE season_entries SET is_eliminated = 0, eliminated_week = NULL
+     WHERE user_id = $1 AND season = $2 AND is_eliminated = 1
+     RETURNING user_id`,
+    [userId, year]
+  );
+  if (rows.length > 0) console.log(`User ${userId} reinstated as ${year} champion`);
+}
+
+// Over as soon as there is a champion or nobody is left alive. Otherwise over
+// once every week is loaded and every game is final. A week ESPN failed to
 // return has no rows yet, so without the week count a partly loaded schedule
 // would look finished. The calendar check covers a cancelled game that
 // never reaches "complete", which would otherwise block opening the next season.
 export function isSeasonOver(year, now = new Date()) {
   if (now.getFullYear() > year) return true;
+  if (getChampion(year, now) !== null) return true;
+  const entries = query(
+    'SELECT COUNT(*) AS total, SUM(is_eliminated = 0) AS alive FROM season_entries WHERE season = $1',
+    [year]
+  ).rows[0];
+  if (entries.total > 0 && entries.alive === 0) return true;
   const { rows } = query(
     `SELECT COUNT(DISTINCT week_number) AS weeks, SUM(status != 'complete') AS unfinished
      FROM games WHERE season = $1`,
@@ -25,18 +77,20 @@ export function isSeasonOver(year, now = new Date()) {
   return rows[0].weeks >= REGULAR_SEASON_WEEKS && rows[0].unfinished === 0;
 }
 
-// Whoever is still alive wins; several survivors share it. If everyone went out,
-// the players who lasted longest do — which also covers a champion who stopped
-// picking after winning and was auto-eliminated.
+// The champion if there is one. Otherwise whoever is still alive wins; several
+// survivors share it. If everyone went out, the players who lasted longest do.
 export function getWinners(year) {
+  const champion = getChampion(year);
   const { rows } = query(
-    `SELECT u.username, u.full_name, e.is_eliminated, e.eliminated_week
+    `SELECT u.id, u.username, u.full_name, e.is_eliminated, e.eliminated_week
      FROM season_entries e JOIN users u ON u.id = e.user_id
      WHERE e.season = $1
      ORDER BY u.username ASC`,
     [year]
   );
-  let winners = rows.filter(r => !r.is_eliminated);
+  let winners = champion !== null
+    ? rows.filter(r => r.id === champion)
+    : rows.filter(r => !r.is_eliminated);
   if (winners.length === 0) {
     const lastWeek = Math.max(...rows.map(r => r.eliminated_week));
     winners = rows.filter(r => r.eliminated_week === lastWeek);
