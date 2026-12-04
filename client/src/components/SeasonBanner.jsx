@@ -39,6 +39,7 @@ export default function SeasonBanner() {
             {names ? `🏆 Congrats ${names}!` : `The ${season.year} season is over.`}
           </div>
           <div className="text-sm text-gray-300 mt-1">
+            {season.winners.length > 1 && "It's a tie. "}
             {season.year + 1} will open about a month before kickoff.
           </div>
         </div>
