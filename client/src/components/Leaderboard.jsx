@@ -3,11 +3,11 @@ import { api } from '../api/index.js';
 import { useAuth } from '../App.jsx';
 import { BIG_TEN_TEAMS } from '../../../shared/bigTenTeams.js';
 
-function StatusIcon({ player, seasonOver }) {
+function StatusIcon({ player, seasonOver, isTie }) {
   if (seasonOver && !player.isEliminated) {
     return (
       <span className="text-xs text-amber-300 bg-amber-950/40 border border-amber-800 px-2 py-0.5 rounded font-medium">
-        WINNER
+        {isTie ? 'TIE' : 'WINNER'}
       </span>
     );
   }
@@ -152,6 +152,7 @@ export default function Leaderboard() {
 
   const activePlayers = leaderboard.filter(p => !p.isEliminated);
   const eliminatedPlayers = leaderboard.filter(p => p.isEliminated);
+  const isTie = seasonOver && activePlayers.length > 1;
 
   const renderPlayer = (player) => {
     const isMe = player.id === user.id;
@@ -278,7 +279,7 @@ export default function Leaderboard() {
 
           {/* Right: status + weeks survived */}
           <div className="flex flex-col items-end gap-1 flex-shrink-0">
-            <StatusIcon player={player} seasonOver={seasonOver} />
+            <StatusIcon player={player} seasonOver={seasonOver} isTie={isTie} />
             {!player.isEliminated && !seasonOver && (
               <div className="text-xs text-gray-600">{player.teamsRemaining} teams left</div>
             )}
