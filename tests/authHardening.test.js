@@ -68,6 +68,17 @@ describe('login rate limiting', () => {
     assert.equal((await api.login('alice', PASSWORD)).status, 200);
   });
 
+  test('after the window passes the count starts fresh, and the same player can be locked again', async () => {
+    await start();
+    userWithPassword('alice');
+    for (let i = 0; i < 5; i++) await api.login('alice', 'nope-nope-1');
+    assert.equal((await api.login('alice', PASSWORD)).status, 429);
+    clock += 15 * MINUTE + 1000;
+    for (let i = 0; i < 4; i++) assert.equal((await api.login('alice', 'nope-nope-1')).status, 401); // 4 is not 5 again
+    assert.equal((await api.login('alice', 'nope-nope-1')).status, 401);                             // the 5th failure of the new window
+    assert.equal((await api.login('alice', PASSWORD)).status, 429);                                  // locked again
+  });
+
   test('a successful login clears the failures, so a typo or two never adds up', async () => {
     await start();
     userWithPassword('alice');
@@ -161,6 +172,10 @@ describe('login timing', () => {
     await api.login('nobody', 'nope-nope-1', { ip: '10.9.0.2' });
     assert.equal(compare.mock.calls.length, known * 2);
     assert.equal(known, 1);
+    // ...and it must be real work: comparing against an empty or malformed hash returns at once.
+    // Production hashes are bcrypt cost 10 (the test users use 4 only to run fast).
+    const placeholder = compare.mock.calls[1].arguments[1];
+    assert.match(placeholder, /^\$2[aby]\$10\$.{53}$/);
     compare.mock.restore();
   });
 });
