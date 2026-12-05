@@ -2,6 +2,7 @@ import { query } from '../db/index.js';
 import { isBigTenTeam, normalizeBigTenName } from './espn.js';
 import { currentSeason, getEntry, isSeasonOver } from './season.js';
 import { getCurrentWeek } from './schedule.js';
+import { isDeadGame } from './gameStatus.js';
 import { MAX_DOUBLE_WEEKS, doublePickPlan, pickCountsByWeek } from './doublePickPlan.js';
 
 export class PickError extends Error {
@@ -30,6 +31,10 @@ export function submitPick({ userId, gameId, pickedTeam }) {
     throw new PickError(404, 'Game not found');
   }
   const game = gameRows[0];
+
+  if (isDeadGame(game.status)) {
+    throw new PickError(400, `That game has been ${game.status} and can't be picked`);
+  }
 
   // Check game hasn't started
   const now = new Date();

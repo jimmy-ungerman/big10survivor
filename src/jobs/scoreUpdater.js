@@ -4,6 +4,7 @@ import { fetchLiveScores } from '../services/espn.js';
 import { calculateResult } from '../services/results.js';
 import { currentSeason } from '../services/schedule.js';
 import { getChampion, reinstateChampion } from '../services/season.js';
+import { voidPicksOnCancelledGames } from '../services/cancelledGames.js';
 
 async function updateScores() {
   try {
@@ -36,6 +37,10 @@ async function updateScores() {
         );
       }
     }
+
+    // Picks on a cancelled game can never resolve — remove them first so they
+    // aren't mistaken for missing picks below.
+    voidPicksOnCancelledGames();
 
     // Now resolve pending picks for completed games
     const { rows: pendingPicks } = query(
@@ -150,6 +155,9 @@ function eliminateMissingPicks(season, weekNumber) {
      WHERE season = $2 AND is_eliminated = 0
        AND user_id NOT IN (
          SELECT DISTINCT user_id FROM picks WHERE week_number = $1 AND season = $2
+       )
+       AND user_id NOT IN (
+         SELECT user_id FROM voided_picks WHERE week_number = $1 AND season = $2
        )`,
     [weekNumber, season]
   );

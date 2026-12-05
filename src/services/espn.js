@@ -6,11 +6,20 @@ const BIG_TEN_GROUP_ID = '5';
 
 export { BIG_TEN_TEAMS, isBigTenTeam, normalizeBigTenName };
 
-function parseStatus(espnStatus) {
-  if (!espnStatus) return 'scheduled';
-  const type = espnStatus?.type?.name || '';
-  if (type === 'STATUS_FINAL') return 'complete';
-  if (type === 'STATUS_IN_PROGRESS') return 'in_progress';
+// ESPN's type.state is 'pre' | 'in' | 'post', which holds for every in-game
+// status (halftime, end of quarter, delays) — unlike type.name, which only
+// STATUS_IN_PROGRESS matches. A game that ended without being played ('post'
+// but not completed) is postponed unless ESPN says it was cancelled outright.
+export function parseStatus(espnStatus) {
+  const type = espnStatus?.type;
+  if (!type) return 'scheduled';
+  if (type.name === 'STATUS_CANCELED' || type.name === 'STATUS_CANCELLED') return 'cancelled';
+  if (type.name === 'STATUS_POSTPONED') return 'postponed';
+  if (type.state === 'in') return 'in_progress';
+  if (type.state === 'post') return type.completed ? 'complete' : 'postponed';
+  // No state field: fall back to the two names we have always matched.
+  if (type.name === 'STATUS_FINAL') return 'complete';
+  if (type.name === 'STATUS_IN_PROGRESS') return 'in_progress';
   return 'scheduled';
 }
 
@@ -22,7 +31,7 @@ function parseRank(competitor) {
   return rank && rank !== 99 ? rank : null;
 }
 
-function parseEvents(events) {
+export function parseEvents(events) {
   const results = [];
   for (const event of events) {
     const competition = event.competitions?.[0];
@@ -34,8 +43,9 @@ function parseEvents(events) {
     if (!home || !away) continue;
 
     const status = parseStatus(event.status);
-    const homeScore = status !== 'scheduled' ? parseInt(home.score, 10) || 0 : null;
-    const awayScore = status !== 'scheduled' ? parseInt(away.score, 10) || 0 : null;
+    const hasScore = status === 'in_progress' || status === 'complete';
+    const homeScore = hasScore ? parseInt(home.score, 10) || 0 : null;
+    const awayScore = hasScore ? parseInt(away.score, 10) || 0 : null;
 
     results.push({
       espnId: event.id,
