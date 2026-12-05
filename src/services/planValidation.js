@@ -18,6 +18,10 @@ export function parsePlan(planData) {
       return { error: `"${key}" is not a week between 1 and ${REGULAR_SEASON_WEEKS}` };
     }
     if (!Array.isArray(teams)) return { error: `Week ${week} must be a list of teams` };
+    if (!/^\d+$/.test(key) || String(week) !== key || !Number.isInteger(week) || week < 1 || week > REGULAR_SEASON_WEEKS) {
+      return { error: `"${key}" is not a week between 1 and ${REGULAR_SEASON_WEEKS}` };
+    }
+    if (!Array.isArray(teams)) return { error: `Week ${week} must be a list of teams` };
     if (teams.length > 2) return { error: `Week ${week} has more than 2 teams` };
 
     for (const team of teams) {
