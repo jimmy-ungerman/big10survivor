@@ -52,6 +52,22 @@ describe('WeekView polling', () => {
     expect(screen.queryByText(/Couldn't refresh/)).toBeNull();
   });
 
+  test('does not refresh while the tab is hidden, and catches up when it comes back', async () => {
+    const setHidden = hidden => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    };
+    api.getPicks.mockResolvedValue(payload(pick(1, 2, 'alice', 'Michigan')));
+    await mount();
+    setHidden(true);
+    await nextPoll(); await nextPoll(); await nextPoll();
+    expect(api.getPicks).toHaveBeenCalledTimes(1);
+    setHidden(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(api.getPicks).toHaveBeenCalledTimes(2);
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+  });
+
   test('a failed first load blocks with the error, and the next poll recovers', async () => {
     api.getPicks
       .mockRejectedValueOnce(new Error('network down'))

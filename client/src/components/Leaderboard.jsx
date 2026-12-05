@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../api/index.js';
 import { useAuth } from '../App.jsx';
+import { usePolling } from '../lib/usePolling.js';
 import { initialPoll, pollSucceeded, pollFailed, loadView } from '../lib/pollState.js';
 import { BIG_TEN_TEAMS } from '../../../shared/bigTenTeams.js';
 
@@ -86,8 +87,7 @@ export default function Leaderboard() {
   const [savingName, setSavingName] = useState(false);
   const [nameError, setNameError] = useState('');
 
-  useEffect(() => {
-    const load = async () => {
+  const load = async () => {
       try {
         const data = await api.getLeaderboard();
         setLeaderboard(data.leaderboard || []);
@@ -101,12 +101,10 @@ export default function Leaderboard() {
       } finally {
         setLoading(false);
       }
-    };
-    load();
+  };
 
-    const interval = setInterval(load, 60000);
-    return () => clearInterval(interval);
-  }, []);
+  // Refresh every 60 seconds, while the tab is visible
+  usePolling(load, 60000);
 
   const handleTogglePaid = async (player) => {
     setTogglingPaid(player.id);

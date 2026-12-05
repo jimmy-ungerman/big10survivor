@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../api/index.js';
 import { useAuth } from '../App.jsx';
+import { usePolling } from '../lib/usePolling.js';
 import { initialPoll, pollSucceeded, pollFailed, loadView } from '../lib/pollState.js';
 
 function ResultBadge({ result, gameStatus }) {
@@ -27,8 +28,7 @@ export default function WeekView() {
   const [loading, setLoading] = useState(true);
   const [poll, setPoll] = useState(initialPoll);
 
-  useEffect(() => {
-    const load = async () => {
+  const load = async () => {
       try {
         const data = await api.getPicks();
         setPicks(data.picks || []);
@@ -41,13 +41,10 @@ export default function WeekView() {
       } finally {
         setLoading(false);
       }
-    };
-    load();
+  };
 
-    // Refresh every 60 seconds
-    const interval = setInterval(load, 60000);
-    return () => clearInterval(interval);
-  }, []);
+  // Refresh every 60 seconds, while the tab is visible
+  usePolling(load, 60000);
 
   if (loading) {
     return (

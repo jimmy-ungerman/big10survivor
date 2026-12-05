@@ -128,12 +128,16 @@ export function getSeasonState(now = new Date()) {
   const cutoff = lastEntryTime(row.year);
   let closesAt = row.registration_closes_at;
   if (cutoff && cutoff < new Date(closesAt)) closesAt = cutoff.toISOString();
+  // Worked out once here: callers that need the winners' ids (the leaderboard) used to
+  // ask again, which repeats the champion calculation.
+  const winners = over ? winnerRows(row.year) : [];
   return {
     year: row.year,
     entryFee: row.entry_fee,
     closesAt,
     over,
-    winners: over ? getWinners(row.year) : [],
+    winners: winners.map(r => r.full_name || r.username),
+    winnerIds: winners.map(r => r.id),
     registrationOpen: !over && now < new Date(closesAt),
   };
 }
