@@ -10,6 +10,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'Dockerfile'
+      - 'docker/**'
 
 env:
   REGISTRY: ghcr.io
