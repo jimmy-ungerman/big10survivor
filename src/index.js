@@ -1,74 +1,56 @@
 import 'dotenv/config';
-import express from 'express';
-import cookieParser from 'cookie-parser';
-import cors from 'cors';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { existsSync } from 'node:fs';
 
-import { initDb } from './db/index.js';
-import authRouter from './routes/auth.js';
-import gamesRouter from './routes/games.js';
-import picksRouter from './routes/picks.js';
-import leaderboardRouter from './routes/leaderboard.js';
-import adminRouter from './routes/admin.js';
-import splitRouter from './routes/split.js';
-import planRouter from './routes/plan.js';
-import seasonRouter from './routes/season.js';
+import { initDb, closeDb } from './db/index.js';
+import { createApp } from './app.js';
+import { createShutdown } from './lifecycle.js';
 import { startScoreUpdater } from './jobs/scoreUpdater.js';
 import { startAutoPicker } from './jobs/autoPicker.js';
 import { startScheduleSeeder } from './services/schedule.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3002;
-const CORS_ORIGIN = process.env.CORS_ORIGIN || 'http://localhost:5174';
 
-const app = express();
-
-app.use(cors({
-  origin: CORS_ORIGIN,
-  credentials: true,
-}));
-app.use(cookieParser());
-app.use(express.json());
-
-// API routes
-app.use('/api/auth', authRouter);
-app.use('/api/games', gamesRouter);
-app.use('/api/picks', picksRouter);
-app.use('/api/leaderboard', leaderboardRouter);
-app.use('/api/admin', adminRouter);
-app.use('/api/split', splitRouter);
-app.use('/api/plan', planRouter);
-app.use('/api/season', seasonRouter);
-
-// Health check
-app.get('/api/health', (req, res) => {
-  res.json({ ok: true, timestamp: new Date().toISOString() });
+const app = createApp({
+  distPath: process.env.NODE_ENV === 'production' ? join(__dirname, '..', 'dist') : undefined,
 });
 
-// Serve frontend in production
-if (process.env.NODE_ENV === 'production') {
-  const distPath = join(__dirname, '..', 'dist');
-  if (existsSync(distPath)) {
-    app.use(express.static(distPath));
-    // Express 5 requires a named wildcard (path-to-regexp v8) - bare '*' throws at registration.
-    app.get('/*splat', (req, res) => {
-      // Don't let unmatched /api/* requests fall through to the SPA shell.
-      if (req.path.startsWith('/api/')) {
-        return res.status(404).json({ error: 'Not found' });
-      }
-      res.sendFile(join(distPath, 'index.html'));
-    });
-  }
-}
-
-// Initialize DB and start server
 initDb();
-startScheduleSeeder();
-startScoreUpdater();
-startAutoPicker();
+const seeder = startScheduleSeeder();
+const scores = startScoreUpdater();
+const picker = startAutoPicker();
 
-app.listen(PORT, () => {
+const server = app.listen(PORT);
+// 'listening' (not the listen callback, which Express 5 also calls with a bind error).
+server.once('listening', () => {
   console.log(`Big 10 Survivor server running on port ${PORT}`);
+});
+
+const shutdown = createShutdown({
+  server,
+  closeDb,
+  stopJobs: async () => {
+    seeder.stop();
+    picker.stop();
+    scores.stop();
+    // Let a score update or a schedule seed that is mid-flight finish its writes.
+    await Promise.all([scores.idle(), seeder.idle()]);
+  },
+});
+
+server.on('error', err => {
+  console.error('Server failed to start:', err);
+  shutdown('server error', 1);
+});
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+// A bug we didn't anticipate: log it and restart cleanly rather than limp on in an unknown state.
+process.on('uncaughtException', err => {
+  console.error('Uncaught exception:', err);
+  shutdown('uncaughtException', 1);
+});
+// Cron jobs catch their own errors, so a stray rejection is a bug but not a reason to drop requests.
+process.on('unhandledRejection', reason => {
+  console.error('Unhandled promise rejection:', reason);
 });

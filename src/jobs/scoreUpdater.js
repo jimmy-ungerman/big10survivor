@@ -6,8 +6,25 @@ import { currentSeason } from '../services/schedule.js';
 import { getChampion, reinstateChampion } from '../services/season.js';
 import { voidPicksOnCancelledGames } from '../services/cancelledGames.js';
 
+// The run in progress, if any. ESPN can be slow (each week it asks for can take
+// its full timeout), so a run may still be going when the next 5-minute tick
+// fires; overlapping runs would write the same games and picks twice.
+let inFlight = null;
+
 // `fetchScores` is injectable so tests can run this without calling ESPN.
-export async function updateScores({ fetchScores = fetchLiveScores } = {}) {
+export function updateScores(options = {}) {
+  if (inFlight) {
+    console.log('Score updater: previous run still in progress, skipping this tick');
+    return inFlight;
+  }
+  inFlight = runUpdate(options).finally(() => { inFlight = null; });
+  return inFlight;
+}
+
+// Resolves when no update is running (used on shutdown).
+export const scoreUpdaterIdle = () => inFlight ?? Promise.resolve();
+
+async function runUpdate({ fetchScores = fetchLiveScores } = {}) {
   try {
     // Get all games that are not yet complete, and poll ESPN for their
     // live scores. This is best-effort: skipped entirely once every game
@@ -175,8 +192,9 @@ function eliminateMissingPicks(season, weekNumber) {
 
 export function startScoreUpdater() {
   // Run every 5 minutes
-  cron.schedule('*/5 * * * *', () => {
+  const task = cron.schedule('*/5 * * * *', () => {
     updateScores();
   });
   console.log('Score updater started (every 5 minutes)');
+  return { stop: () => task.stop(), idle: scoreUpdaterIdle };
 }

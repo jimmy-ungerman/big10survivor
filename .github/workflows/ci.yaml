@@ -93,7 +93,7 @@ jobs:
             // Mirrors the `paths` filter on release.yaml's push trigger - if nothing
             // here changed, the Release workflow won't even run, no matter what the
             // commit messages say.
-            const releasePaths = [/^src\//, /^client\//, /^shared\//, /^package\.json$/, /^package-lock\.json$/, /^Dockerfile$/];
+            const releasePaths = [/^src\//, /^client\//, /^shared\//, /^package\.json$/, /^package-lock\.json$/, /^Dockerfile$/, /^docker\//];
             const touchesReleasePath = changedFiles.some(f => releasePaths.some(re => re.test(f)));
 
             let bump = null;
