@@ -87,8 +87,9 @@ export async function applyPlannedPicks() {
 }
 
 export function startAutoPicker() {
-  cron.schedule('*/5 * * * *', () => {
+  const task = cron.schedule('*/5 * * * *', () => {
     applyPlannedPicks();
   });
   console.log('Auto-picker started (every 5 minutes)');
+  return task;
 }

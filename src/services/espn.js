@@ -65,24 +65,42 @@ export function parseEvents(events) {
   return results;
 }
 
-async function fetchWeek(year, week) {
-  try {
-    const url = `${ESPN_BASE}?dates=${year}&week=${week}&seasontype=2&groups=${BIG_TEN_GROUP_ID}&limit=100`;
-    const { data } = await axios.get(url, { timeout: 10000 });
-    return data.events || [];
-  } catch {
-    return [];
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// A network error, a 429 or a 5xx may pass on a second try; a 404 will not.
+const isRetryable = err => !err.response || err.response.status >= 500 || err.response.status === 429;
+
+// Returns { events, ok }. `ok: false` means ESPN could not be read, which is not
+// the same as a week with no games, so callers can tell the difference. Tries
+// twice for transient errors and always logs why it gave up.
+// `http` and `retryDelayMs` are injectable for tests.
+export async function fetchWeek(year, week, { http = (url, opts) => axios.get(url, opts), retryDelayMs = 500 } = {}) {
+  const url = `${ESPN_BASE}?dates=${year}&week=${week}&seasontype=2&groups=${BIG_TEN_GROUP_ID}&limit=100`;
+  let lastError;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const { data } = await http(url, { timeout: 10000 });
+      return { events: data.events || [], ok: true };
+    } catch (err) {
+      lastError = err;
+      if (attempt === 1 && isRetryable(err)) await sleep(retryDelayMs);
+      else break;
+    }
   }
+  console.warn(`ESPN: could not load ${year} week ${week}: ${lastError?.message ?? lastError}`);
+  return { events: [], ok: false };
 }
 
-export async function getFullSchedule(year, maxWeek = REGULAR_SEASON_WEEKS) {
-  const weekPromises = Array.from({ length: maxWeek }, (_, i) => fetchWeek(year, i + 1));
+export async function getFullSchedule(year, maxWeek = REGULAR_SEASON_WEEKS, fetchOptions) {
+  const weekPromises = Array.from({ length: maxWeek }, (_, i) => fetchWeek(year, i + 1, fetchOptions));
   const allWeeks = await Promise.all(weekPromises);
 
   const schedule = {};
+  const failedWeeks = [];
   for (let i = 0; i < allWeeks.length; i++) {
     const week = i + 1;
-    const events = allWeeks[i];
+    const { events, ok } = allWeeks[i];
+    if (!ok) failedWeeks.push(week);
     if (!events.length) continue;
     const parsed = parseEvents(events);
     const bigTenGames = parsed.filter(g => isBigTenTeam(g.homeTeam) || isBigTenTeam(g.awayTeam));
@@ -91,7 +109,7 @@ export async function getFullSchedule(year, maxWeek = REGULAR_SEASON_WEEKS) {
     }
   }
 
-  return { season: year, schedule };
+  return { season: year, schedule, failedWeeks };
 }
 
 export async function fetchLiveScores(espnIds, year) {
@@ -100,7 +118,9 @@ export async function fetchLiveScores(espnIds, year) {
   const results = [];
   // Walk the season's weeks until all of the IDs are found
   for (let week = 1; week <= 15; week++) {
-    const events = await fetchWeek(year, week);
+    const { events, ok } = await fetchWeek(year, week);
+    // ESPN is unreachable: stop rather than wait out 15 more timeouts, and try again next tick.
+    if (!ok) break;
     for (const event of events) {
       if (espnIds.includes(event.id)) {
         const parsed = parseEvents([event]);

@@ -132,4 +132,14 @@ function migrateToSeasons() {
   }
 }
 
+// Checkpoints the WAL into the main file and closes the connection. Called on
+// shutdown; safe to call more than once.
+let closed = false;
+export function closeDb() {
+  if (closed) return;
+  closed = true;
+  try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch {}
+  db.close();
+}
+
 export default { query };

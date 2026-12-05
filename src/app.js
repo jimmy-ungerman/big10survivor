@@ -1,0 +1,52 @@
+import express from 'express';
+import cookieParser from 'cookie-parser';
+import cors from 'cors';
+import { join } from 'node:path';
+import { existsSync } from 'node:fs';
+
+import authRouter from './routes/auth.js';
+import gamesRouter from './routes/games.js';
+import picksRouter from './routes/picks.js';
+import leaderboardRouter from './routes/leaderboard.js';
+import adminRouter from './routes/admin.js';
+import splitRouter from './routes/split.js';
+import planRouter from './routes/plan.js';
+import seasonRouter from './routes/season.js';
+import { notFound, errorHandler } from './middleware/errors.js';
+
+const CORS_ORIGIN = process.env.CORS_ORIGIN || 'http://localhost:5174';
+
+// Builds the Express app without starting anything (no listener, no cron jobs,
+// no database setup), so it can be tested. `distPath` is the built frontend.
+export function createApp({ distPath } = {}) {
+  const app = express();
+
+  app.use(cors({ origin: CORS_ORIGIN, credentials: true }));
+  app.use(cookieParser());
+  app.use(express.json());
+
+  app.use('/api/auth', authRouter);
+  app.use('/api/games', gamesRouter);
+  app.use('/api/picks', picksRouter);
+  app.use('/api/leaderboard', leaderboardRouter);
+  app.use('/api/admin', adminRouter);
+  app.use('/api/split', splitRouter);
+  app.use('/api/plan', planRouter);
+  app.use('/api/season', seasonRouter);
+
+  app.get('/api/health', (req, res) => {
+    res.json({ ok: true, timestamp: new Date().toISOString() });
+  });
+
+  // Unmatched /api requests must not fall through to the SPA shell below.
+  app.use('/api', notFound);
+
+  if (distPath && existsSync(distPath)) {
+    app.use(express.static(distPath));
+    // Express 5 requires a named wildcard (path-to-regexp v8) - bare '*' throws at registration.
+    app.get('/*splat', (req, res) => res.sendFile(join(distPath, 'index.html')));
+  }
+
+  app.use(errorHandler);
+  return app;
+}

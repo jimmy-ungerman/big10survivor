@@ -39,23 +39,34 @@ function upsertGame(event, week, season) {
   );
 }
 
-// Seeds already running, by season. A second caller (a request, the daily cron,
-// an admin refresh) joins the run in progress instead of hitting ESPN again.
+// Seeds already running, by season (and strictness). A second caller (a request,
+// the daily cron, an admin refresh) joins the run in progress instead of hitting
+// ESPN again.
 const inFlight = new Map();
 
 // Pull every Big Ten game for the whole season from ESPN (weeks fetched in
 // parallel) and upsert into the games table. Safe to run repeatedly — it also
 // refreshes AP rankings and firms up kickoff times as ESPN updates them.
+// If some weeks couldn't be loaded the rest is still stored, with a warning,
+// unless `strict` is set, in which case nothing is stored and it throws (used
+// when opening a season, which must not start on a schedule with holes).
 // `fetchSchedule` is injectable so tests don't call ESPN.
-export function seedSchedule(season = currentSeason(), { fetchSchedule = getFullSchedule } = {}) {
-  if (inFlight.has(season)) return inFlight.get(season);
-  const run = runSeed(season, fetchSchedule).finally(() => inFlight.delete(season));
-  inFlight.set(season, run);
+export function seedSchedule(season = currentSeason(), { fetchSchedule = getFullSchedule, strict = false } = {}) {
+  const key = `${season}:${strict}`;
+  if (inFlight.has(key)) return inFlight.get(key);
+  const run = runSeed(season, fetchSchedule, strict).finally(() => inFlight.delete(key));
+  inFlight.set(key, run);
   return run;
 }
 
-async function runSeed(season, fetchSchedule) {
-  const { schedule } = await fetchSchedule(season, REGULAR_SEASON_WEEKS);
+async function runSeed(season, fetchSchedule, strict) {
+  const { schedule, failedWeeks = [] } = await fetchSchedule(season, REGULAR_SEASON_WEEKS);
+
+  if (failedWeeks.length > 0) {
+    const message = `ESPN failed to load week${failedWeeks.length > 1 ? 's' : ''} ${failedWeeks.join(', ')} of the ${season} schedule`;
+    if (strict) throw new Error(message);
+    console.warn(`Schedule seeder: ${message}; keeping the weeks that loaded.`);
+  }
 
   let count = 0;
   const weeks = Object.keys(schedule).map(Number).sort((a, b) => a - b);
@@ -99,8 +110,9 @@ export function startScheduleSeeder() {
 
   // Refresh daily at 09:00 UTC (~04:00–05:00 ET) — picks up the new AP poll and
   // any kickoff-time changes ESPN firms up as game weeks approach.
-  cron.schedule('0 9 * * *', () => {
+  const task = cron.schedule('0 9 * * *', () => {
     seedSchedule().catch(err => console.error('Scheduled schedule seed failed:', err));
   });
   console.log('Schedule seeder started (daily at 09:00 UTC)');
+  return task;
 }

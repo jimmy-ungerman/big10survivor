@@ -6,6 +6,8 @@ import { currentSeason, getCurrentWeek, seedSchedule } from '../services/schedul
 import { addEntry, getEntry, getSeasonState, lastEntryTime } from '../services/season.js';
 import { parseNewAccount, isValidPassword, findUserByUsername, createUser } from '../services/accounts.js';
 
+// `seed` is injectable so tests don't call ESPN.
+export function createAdminRouter({ seed = seedSchedule } = {}) {
 const router = Router();
 
 // Which active (non-eliminated) players haven't submitted a pick for a given
@@ -77,10 +79,11 @@ router.post('/seasons', requireAdmin, async (req, res) => {
 
   const year = current.year + 1;
   try {
-    await seedSchedule(year);
+    // Strict: a schedule with weeks missing would open a season with holes in it.
+    await seed(year, { strict: true });
   } catch (err) {
     console.error('Open season schedule seed failed:', err);
-    return res.status(502).json({ error: `Could not load the ${year} schedule` });
+    return res.status(502).json({ error: `Could not load the ${year} schedule: ${err.message}` });
   }
 
   const firstKickoff = query(
@@ -239,4 +242,7 @@ router.patch('/users/:id/full-name', requireAdmin, (req, res) => {
   res.json({ ok: true, id: Number(id), fullName: trimmed });
 });
 
-export default router;
+return router;
+}
+
+export default createAdminRouter();
