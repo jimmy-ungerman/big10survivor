@@ -4,6 +4,7 @@ import { query } from '../db/index.js';
 import { normalizeBigTenName, BIG_TEN_TEAMS } from '../services/espn.js';
 import { currentSeason, getCurrentWeek } from '../services/schedule.js';
 import { submitPick, PickError } from '../services/pickSubmission.js';
+import { isPickVisible } from '../services/pickVisibility.js';
 
 const router = Router();
 
@@ -36,7 +37,11 @@ router.get('/', requireAuth, (req, res) => {
     [week, season]
   );
 
-  const enriched = picks.map(p => ({
+  // Other players' picks stay hidden until their game kicks off.
+  const now = new Date();
+  const visible = picks.filter(p => isPickVisible(p, req.user.userId, now));
+
+  const enriched = visible.map(p => ({
     ...p,
     picked_team_name: p.picked_team === 'home'
       ? normalizeBigTenName(p.home_team) || p.home_team
@@ -44,7 +49,12 @@ router.get('/', requireAuth, (req, res) => {
     picked_team_abbr: p.picked_team === 'home' ? p.home_abbr : p.away_abbr,
   }));
 
-  res.json({ picks: enriched, week: Number(week), season: Number(season) });
+  res.json({
+    picks: enriched,
+    hiddenCount: picks.length - visible.length,
+    week: Number(week),
+    season: Number(season),
+  });
 });
 
 router.post('/', requireAuth, (req, res) => {

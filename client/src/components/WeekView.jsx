@@ -22,6 +22,7 @@ export default function WeekView() {
   const [picks, setPicks] = useState([]);
   const [week, setWeek] = useState(null);
   const [season, setSeason] = useState(null);
+  const [hiddenCount, setHiddenCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -32,6 +33,7 @@ export default function WeekView() {
         setPicks(data.picks || []);
         setWeek(data.week);
         setSeason(data.season);
+        setHiddenCount(data.hiddenCount || 0);
       } catch (err) {
         setError('Failed to load picks');
       } finally {
@@ -98,10 +100,18 @@ export default function WeekView() {
   const teamCounts = Object.values(teamMap).sort((a, b) => b.count - a.count);
   const maxTeamCount = teamCounts.length > 0 ? teamCounts[0].count : 0;
 
+  const hiddenNote = hiddenCount > 0 && (
+    <div className="text-sm text-gray-500 text-center">
+      {hiddenCount} more pick{hiddenCount !== 1 ? 's' : ''} hidden until kickoff
+    </div>
+  );
+
   if (userGroups.length === 0) {
     return (
       <div className="text-center py-12 text-gray-500">
-        No picks have been submitted for Week {week} yet.
+        {hiddenCount > 0
+          ? <>Week {week} picks are hidden until kickoff.<div className="mt-2">{hiddenNote}</div></>
+          : <>No picks have been submitted for Week {week} yet.</>}
       </div>
     );
   }
@@ -209,6 +219,7 @@ export default function WeekView() {
           );
         })}
       </div>
+      {hiddenNote}
     </div>
   );
 }

@@ -4,6 +4,7 @@ import { query } from '../db/index.js';
 import { normalizeBigTenName, BIG_TEN_TEAMS } from '../services/espn.js';
 import { currentSeason as getSeason, getCurrentWeek } from '../services/schedule.js';
 import { getSeasonState, getWinnerIds } from '../services/season.js';
+import { isPickVisible } from '../services/pickVisibility.js';
 
 const router = Router();
 
@@ -18,6 +19,7 @@ router.get('/', requireAuth, (req, res) => {
 
   // Co-winners can all have been eliminated in the same week; they still won, so
   // once the season is over they aren't reported as eliminated.
+  const now = new Date();
   const winnerIds = new Set(over ? getWinnerIds(currentSeason) : []);
 
   // Only players who joined this season
@@ -32,7 +34,7 @@ router.get('/', requireAuth, (req, res) => {
 
   const leaderboard = users.map(user => {
     // Get all picks for this season
-    const { rows: seasonPicks } = query(
+    const { rows: allSeasonPicks } = query(
       `SELECT p.*, g.home_team, g.away_team, g.home_abbr, g.away_abbr,
               g.commence_time, g.status as game_status
        FROM picks p
@@ -41,6 +43,14 @@ router.get('/', requireAuth, (req, res) => {
        ORDER BY p.week_number ASC`,
       [user.id, currentSeason]
     );
+
+    // Other players' picks stay hidden until their game kicks off. Filtering
+    // here keeps every derived field (teams used, history, counts) from leaking
+    // a pick that is still open.
+    const seasonPicks = allSeasonPicks.filter(p => isPickVisible(p, req.user.userId, now));
+    const hiddenPickCount = allSeasonPicks.filter(
+      p => p.week_number === currentWeek && !isPickVisible(p, req.user.userId, now)
+    ).length;
 
     // Used teams this season
     const usedTeams = seasonPicks.map(p => {
@@ -124,6 +134,7 @@ router.get('/', requireAuth, (req, res) => {
       mustChangePassword: req.user.isAdmin ? user.must_change_password === 1 : undefined,
       weeksSurvived,
       currentWeekPicks: thisWeekPicks,
+      hiddenPickCount,
       usedTeams,
       teamHistory,
       remainingTeams,
