@@ -73,6 +73,11 @@ async function runUpdate({ fetchScores = fetchLiveScores } = {}) {
 
     const resolvedWeeks = new Set();
 
+    // The results and the eliminations they cause commit together. Eliminations are
+    // worked out only from picks resolved in this run, and a resolved pick is never
+    // looked at again, so if the results were kept and the eliminations failed, those
+    // losses would never be applied and the players would stay in the pool. Done as
+    // one unit, a failure puts the picks back to pending and the next poll retries.
     transaction(() => {
       for (const pick of pendingPicks) {
         const result = calculateResult(pick, {
@@ -89,10 +94,10 @@ async function runUpdate({ fetchScores = fetchLiveScores } = {}) {
           resolvedWeeks.add(`${pick.season}-${pick.week_number}`);
         }
       }
-    });
 
-    // Check for eliminations after resolving picks
-    applyEliminations(season, resolvedWeeks);
+      // Check for eliminations after resolving picks
+      applyEliminations(season, resolvedWeeks);
+    });
 
     // The last one standing has nothing left to play for, so undo anything
     // recorded against them since they won.

@@ -59,6 +59,10 @@ describe('PUT /plan', () => {
         'the same team twice in a week': { 1: ['Michigan', 'Michigan'] },
         'the same team in two weeks': { 1: ['Michigan'], 2: ['Michigan'] },
         'a plan that is a list': [['Michigan']],
+        'padded week keys that collapse to the same week': { 1: ['Michigan', 'Iowa'], '01': ['Ohio State'] },
+        'a padded week key': { '01': ['Michigan'] },
+        'a week key with a sign': { '+1': ['Michigan'] },
+        'a week key with spaces': { ' 1': ['Michigan'] },
       };
       for (const [label, planData] of Object.entries(bad)) {
         const res = await save(planData);

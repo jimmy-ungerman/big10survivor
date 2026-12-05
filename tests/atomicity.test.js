@@ -45,6 +45,28 @@ describe('a failure partway through leaves nothing half done', () => {
     void p1;
   });
 
+  test('a loss whose elimination failed is retried on the next poll, not forgotten', async () => {
+    const [winner, loser] = [addUser(), addUser()];
+    const g = addGame({ week: 1, home: 'Michigan', away: 'Purdue' });
+    finishGame(g, 20, 10);                       // home wins
+    addPick(winner, g, 'home'); addPick(loser, g, 'away');
+    const eliminated = () => query('SELECT is_eliminated AS e, eliminated_week AS w FROM season_entries WHERE user_id = $1', [loser]).rows[0];
+
+    // The pick results are stored, then applying the eliminations fails.
+    failWhen('t_elim_retry', `BEFORE UPDATE ON season_entries WHEN OLD.user_id = ${loser} ${ABORT}`);
+    const err = quiet();
+    await updateScores({ fetchScores: async () => [] });
+    err.mock.restore();
+    assert.equal(n(`SELECT COUNT(*) AS n FROM picks WHERE result = 'pending'`), 2, 'results must not be kept without their eliminations');
+    assert.equal(eliminated().e, 0);
+
+    // Next poll, the failure is gone: the loser must now be eliminated.
+    query('DROP TRIGGER t_elim_retry');
+    await updateScores({ fetchScores: async () => [] });
+    assert.deepEqual({ ...eliminated() }, { e: 1, w: 1 });
+    assert.equal(query('SELECT result FROM picks WHERE user_id = $1', [loser]).rows[0].result, 'loss');
+  });
+
   test('storing a poll of live scores', async () => {
     addUser(); addUser();
     const [g1, g2] = [addGame({ week: 1, home: 'Michigan', away: 'Purdue' }), addGame({ week: 1, home: 'Iowa', away: 'Indiana' })];
