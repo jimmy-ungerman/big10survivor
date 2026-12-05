@@ -72,6 +72,14 @@ export function initDb() {
     `);
   }
 
+  // Backstop for case-insensitive unique usernames. Guarded so an old database
+  // that already holds two names differing only by case still starts up.
+  try {
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_nocase ON users(username COLLATE NOCASE)');
+  } catch (err) {
+    console.warn('Could not enforce case-insensitive usernames:', err.message);
+  }
+
   migrateToSeasons();
 
   console.log('Database initialized');

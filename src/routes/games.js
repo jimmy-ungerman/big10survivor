@@ -4,19 +4,24 @@ import { requireAdmin } from '../middleware/auth.js';
 import { isBigTenTeam, normalizeBigTenName } from '../services/espn.js';
 import { currentSeason, seasonIsSeeded, seedSchedule, getCurrentWeek } from '../services/schedule.js';
 
-const router = Router();
-
 // The daily seeder (services/schedule.js) normally keeps every week populated.
 // These are the request-path fallbacks: a cold start before the cron's first run,
-// or a future week ESPN hadn't fully scheduled at the last seed. Throttled so a
-// genuinely empty ESPN response can't trigger a refetch storm.
-let lastOnDemandSeed = 0;
-const ON_DEMAND_SEED_THROTTLE = 10 * 60 * 1000; // 10 minutes
+// or a future week ESPN hadn't fully scheduled at the last seed. Every attempt
+// is throttled — including the "season has no games" case, which used to bypass
+// the throttle and refetch on every request while ESPN had nothing to return.
+const UNSEEDED_RETRY_MS = 60 * 1000;
+const MISSING_WEEK_RETRY_MS = 10 * 60 * 1000;
 
-async function maybeSeed(season, force) {
-  if (!force && Date.now() - lastOnDemandSeed < ON_DEMAND_SEED_THROTTLE) return;
-  lastOnDemandSeed = Date.now();
-  await seedSchedule(season);
+export function createGamesRouter({ seed = seedSchedule } = {}) {
+const router = Router();
+let lastAttempt = 0;
+
+// Concurrent callers share one run via seedSchedule's in-flight map; the stamp
+// is set before awaiting so a burst of requests starts exactly one seed.
+function maybeSeed(season, retryAfterMs) {
+  if (Date.now() - lastAttempt < retryAfterMs) return Promise.resolve();
+  lastAttempt = Date.now();
+  return seed(season);
 }
 
 function enrichGame(g) {
@@ -40,14 +45,14 @@ function weekGames(week, season) {
 router.get('/', async (req, res) => {
   try {
     const season = currentSeason();
-    if (!seasonIsSeeded(season)) await maybeSeed(season, true);
+    if (!seasonIsSeeded(season)) await maybeSeed(season, UNSEEDED_RETRY_MS);
 
     let week = getCurrentWeek(season);
     let games = weekGames(week, season);
 
     // A future week ESPN hadn't scheduled yet at the last seed — try once more.
     if (games.length === 0) {
-      await maybeSeed(season, false);
+      await maybeSeed(season, MISSING_WEEK_RETRY_MS);
       week = getCurrentWeek(season);
       games = weekGames(week, season);
     }
@@ -63,7 +68,7 @@ router.get('/', async (req, res) => {
 router.get('/schedule', async (req, res) => {
   try {
     const season = currentSeason();
-    if (!seasonIsSeeded(season)) await maybeSeed(season, true);
+    if (!seasonIsSeeded(season)) await maybeSeed(season, UNSEEDED_RETRY_MS);
 
     const { rows: games } = query(
       'SELECT * FROM games WHERE season = $1 ORDER BY week_number ASC, commence_time ASC',
@@ -98,7 +103,7 @@ router.get('/schedule', async (req, res) => {
 // Admin only: each call makes a dozen outbound ESPN requests.
 router.post('/refresh', requireAdmin, async (req, res) => {
   try {
-    const count = await seedSchedule(currentSeason());
+    const count = await seed(currentSeason());
     res.json({ ok: true, upserted: count });
   } catch (err) {
     console.error('Schedule refresh error:', err);
@@ -106,4 +111,7 @@ router.post('/refresh', requireAdmin, async (req, res) => {
   }
 });
 
-export default router;
+return router;
+}
+
+export default createGamesRouter();

@@ -16,48 +16,46 @@ export function seasonIsSeeded(season) {
 // is idempotent. Unlike the old /games route, ranks are updated unconditionally so
 // a team dropping out of the AP Top 25 is reflected, not just first-time backfill.
 function upsertGame(event, week, season) {
-  const { rows: existing } = query('SELECT id FROM games WHERE espn_id = $1', [event.espnId]);
-
-  if (existing.length > 0) {
-    query(
-      `UPDATE games SET
-         home_team = $1, away_team = $2,
-         home_abbr = $3, away_abbr = $4,
-         week_number = $5, commence_time = $6,
-         status = $7, home_score = $8, away_score = $9,
-         home_rank = $10, away_rank = $11,
-         updated_at = CURRENT_TIMESTAMP
-       WHERE espn_id = $12`,
-      [
-        event.homeTeam, event.awayTeam,
-        event.homeAbbr, event.awayAbbr,
-        week, event.commenceTime,
-        event.status, event.homeScore, event.awayScore,
-        event.homeRank, event.awayRank,
-        event.espnId,
-      ]
-    );
-  } else {
-    query(
-      `INSERT INTO games
-        (espn_id, home_team, away_team, home_abbr, away_abbr, week_number, season, commence_time, status, home_score, away_score, home_rank, away_rank)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-      [
-        event.espnId, event.homeTeam, event.awayTeam,
-        event.homeAbbr, event.awayAbbr,
-        week, season, event.commenceTime,
-        event.status, event.homeScore, event.awayScore,
-        event.homeRank, event.awayRank,
-      ]
-    );
-  }
+  // One statement, so two overlapping seeds can't both pass a SELECT and then
+  // collide on the UNIQUE espn_id. The row keeps its id, so picks stay attached.
+  query(
+    `INSERT INTO games
+       (espn_id, home_team, away_team, home_abbr, away_abbr, week_number, season, commence_time, status, home_score, away_score, home_rank, away_rank)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+     ON CONFLICT(espn_id) DO UPDATE SET
+       home_team = excluded.home_team, away_team = excluded.away_team,
+       home_abbr = excluded.home_abbr, away_abbr = excluded.away_abbr,
+       week_number = excluded.week_number, commence_time = excluded.commence_time,
+       status = excluded.status, home_score = excluded.home_score, away_score = excluded.away_score,
+       home_rank = excluded.home_rank, away_rank = excluded.away_rank,
+       updated_at = CURRENT_TIMESTAMP`,
+    [
+      event.espnId, event.homeTeam, event.awayTeam,
+      event.homeAbbr, event.awayAbbr,
+      week, season, event.commenceTime,
+      event.status, event.homeScore, event.awayScore,
+      event.homeRank, event.awayRank,
+    ]
+  );
 }
+
+// Seeds already running, by season. A second caller (a request, the daily cron,
+// an admin refresh) joins the run in progress instead of hitting ESPN again.
+const inFlight = new Map();
 
 // Pull every Big Ten game for the whole season from ESPN (weeks fetched in
 // parallel) and upsert into the games table. Safe to run repeatedly — it also
 // refreshes AP rankings and firms up kickoff times as ESPN updates them.
-export async function seedSchedule(season = currentSeason()) {
-  const { schedule } = await getFullSchedule(season, REGULAR_SEASON_WEEKS);
+// `fetchSchedule` is injectable so tests don't call ESPN.
+export function seedSchedule(season = currentSeason(), { fetchSchedule = getFullSchedule } = {}) {
+  if (inFlight.has(season)) return inFlight.get(season);
+  const run = runSeed(season, fetchSchedule).finally(() => inFlight.delete(season));
+  inFlight.set(season, run);
+  return run;
+}
+
+async function runSeed(season, fetchSchedule) {
+  const { schedule } = await fetchSchedule(season, REGULAR_SEASON_WEEKS);
 
   let count = 0;
   const weeks = Object.keys(schedule).map(Number).sort((a, b) => a - b);
