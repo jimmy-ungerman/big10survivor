@@ -5,6 +5,7 @@ import { query } from '../db/index.js';
 import { requireAuth } from '../middleware/auth.js';
 import { addEntry, getSeasonState, userPayload } from '../services/season.js';
 import { JWT_SECRET } from '../config.js';
+import { parseNewAccount, isValidPassword, findUserByUsername, findUserForLogin, createUser, userCount } from '../services/accounts.js';
 
 const router = Router();
 
@@ -25,52 +26,32 @@ router.post('/register', async (req, res) => {
     return res.status(403).json({ error: 'Registration is closed — sign-ups have been locked for the season' });
   }
 
-  const { username, password, fullName } = req.body;
+  const parsed = parseNewAccount(req.body);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  const { username, password, fullName } = parsed;
 
-  if (!username || !password || !fullName) {
-    return res.status(400).json({ error: 'Full name, username, and password required' });
-  }
-
-  if (username.length < 2 || username.length > 30) {
-    return res.status(400).json({ error: 'Username must be 2-30 characters' });
-  }
-
-  const trimmedFullName = fullName.trim();
-  if (trimmedFullName.length < 2 || trimmedFullName.length > 60) {
-    return res.status(400).json({ error: 'Full name must be 2-60 characters' });
-  }
-
-  if (password.length < 4) {
-    return res.status(400).json({ error: 'Password must be at least 4 characters' });
-  }
-
-  // Check if username is taken
-  const { rows: existing } = query('SELECT id FROM users WHERE username = $1', [username]);
-  if (existing.length > 0) {
+  // Cheap early exit so an obvious duplicate doesn't cost a bcrypt hash.
+  if (findUserByUsername(username)) {
     return res.status(409).json({ error: 'Username already taken' });
   }
 
-  // First user becomes admin
-  const { rows: allUsers } = query('SELECT COUNT(*) as count FROM users');
-  const isAdmin = allUsers[0].count === 0 ? 1 : 0;
-
   const passwordHash = await bcrypt.hash(password, 10);
 
-  const result = query(
-    'INSERT INTO users (username, password_hash, full_name, is_admin) VALUES ($1, $2, $3, $4)',
-    [username, passwordHash, trimmedFullName, isAdmin]
-  );
-
-  const userId = result.lastInsertRowid;
+  // Nothing below awaits, so the "first user is admin" decision and the insert
+  // (which re-checks the name) can't interleave with a sign-up that was hashing too.
+  if (!getSeasonState().registrationOpen) {
+    return res.status(403).json({ error: 'Registration is closed — sign-ups have been locked for the season' });
+  }
+  const isAdmin = userCount() === 0;
+  const userId = createUser({ username, passwordHash, fullName, isAdmin });
+  if (userId === null) {
+    return res.status(409).json({ error: 'Username already taken' });
+  }
 
   // Signing up also joins the season that's open.
   addEntry(userId, getSeasonState().year);
 
-  const token = jwt.sign(
-    { userId: Number(userId), username, isAdmin: isAdmin === 1 },
-    JWT_SECRET,
-    { expiresIn: '7d' }
-  );
+  const token = jwt.sign({ userId, username, isAdmin }, JWT_SECRET, { expiresIn: '7d' });
 
   res.cookie('token', token, COOKIE_OPTS);
   const user = query('SELECT * FROM users WHERE id = $1', [userId]).rows[0];
@@ -78,14 +59,13 @@ router.post('/register', async (req, res) => {
 });
 
 router.post('/login', async (req, res) => {
-  const { username, password } = req.body;
+  const { username, password } = req.body ?? {};
 
-  if (!username || !password) {
+  if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
     return res.status(400).json({ error: 'Username and password required' });
   }
 
-  const { rows } = query('SELECT * FROM users WHERE username = $1', [username]);
-  const user = rows[0];
+  const user = findUserForLogin(username);
 
   if (!user) {
     return res.status(401).json({ error: 'Invalid username or password' });
@@ -109,9 +89,9 @@ router.post('/login', async (req, res) => {
 // Set a new password. Only usable while the account is flagged must_change_password
 // (manually-created accounts logging in with their temp password for the first time).
 router.post('/change-password', requireAuth, async (req, res) => {
-  const { newPassword } = req.body;
+  const { newPassword } = req.body ?? {};
 
-  if (!newPassword || newPassword.length < 4) {
+  if (!isValidPassword(newPassword)) {
     return res.status(400).json({ error: 'Password must be at least 4 characters' });
   }
 

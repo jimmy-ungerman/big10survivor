@@ -4,6 +4,7 @@ import { requireAdmin } from '../middleware/auth.js';
 import { query } from '../db/index.js';
 import { currentSeason, getCurrentWeek, seedSchedule } from '../services/schedule.js';
 import { addEntry, getEntry, getSeasonState, lastEntryTime } from '../services/season.js';
+import { parseNewAccount, isValidPassword, findUserByUsername, createUser } from '../services/accounts.js';
 
 const router = Router();
 
@@ -141,47 +142,35 @@ router.post('/users/:id/join', requireAdmin, (req, res) => {
 // registration lock). They log in with the temp password and are forced to
 // change it on first login (must_change_password = 1).
 router.post('/users', requireAdmin, async (req, res) => {
-  const { username, fullName, tempPassword, isPaid } = req.body;
+  const parsed = parseNewAccount(
+    { ...req.body, password: req.body?.tempPassword },
+    { passwordLabel: 'Temporary password' }
+  );
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  const { username, password, fullName } = parsed;
+  const { isPaid } = req.body;
 
-  if (!username || !fullName || !tempPassword) {
-    return res.status(400).json({ error: 'Full name, username, and temporary password required' });
-  }
-
-  if (username.length < 2 || username.length > 30) {
-    return res.status(400).json({ error: 'Username must be 2-30 characters' });
-  }
-
-  const trimmedFullName = fullName.trim();
-  if (trimmedFullName.length < 2 || trimmedFullName.length > 60) {
-    return res.status(400).json({ error: 'Full name must be 2-60 characters' });
-  }
-
-  if (tempPassword.length < 4) {
-    return res.status(400).json({ error: 'Temporary password must be at least 4 characters' });
-  }
-
-  const { rows: existing } = query('SELECT id FROM users WHERE username = $1', [username]);
-  if (existing.length > 0) {
+  if (findUserByUsername(username)) {
     return res.status(409).json({ error: 'Username already taken' });
   }
 
-  const passwordHash = await bcrypt.hash(tempPassword, 10);
+  const passwordHash = await bcrypt.hash(password, 10);
 
-  const result = query(
-    `INSERT INTO users (username, password_hash, full_name, is_admin, must_change_password)
-     VALUES ($1, $2, $3, 0, 1)`,
-    [username, passwordHash, trimmedFullName]
-  );
+  // No awaits from here on, so a simultaneous create of the same name can't slip in.
+  const userId = createUser({ username, passwordHash, fullName, mustChangePassword: true });
+  if (userId === null) {
+    return res.status(409).json({ error: 'Username already taken' });
+  }
 
   // Off-season there's nothing to join — they opt in when the next one opens.
   const season = getSeasonState();
-  if (!season.over) addEntry(result.lastInsertRowid, season.year, { isPaid });
+  if (!season.over) addEntry(userId, season.year, { isPaid });
 
   res.json({
     user: {
-      id: result.lastInsertRowid,
+      id: userId,
       username,
-      fullName: trimmedFullName,
+      fullName,
       isPaid: !!isPaid,
       mustChangePassword: true,
     },
@@ -192,9 +181,9 @@ router.post('/users', requireAdmin, async (req, res) => {
 // the user the temp password out-of-band; they're forced to change it on next login.
 router.post('/users/:id/reset-password', requireAdmin, async (req, res) => {
   const { id } = req.params;
-  const { tempPassword } = req.body;
+  const { tempPassword } = req.body ?? {};
 
-  if (!tempPassword || tempPassword.length < 4) {
+  if (!isValidPassword(tempPassword)) {
     return res.status(400).json({ error: 'Temporary password must be at least 4 characters' });
   }
 
