@@ -12,16 +12,20 @@ import { currentSeason, seasonIsSeeded, seedSchedule, getCurrentWeek } from '../
 const UNSEEDED_RETRY_MS = 60 * 1000;
 const MISSING_WEEK_RETRY_MS = 10 * 60 * 1000;
 
-export function createGamesRouter({ seed = seedSchedule } = {}) {
+export function createGamesRouter({ seed = seedSchedule, now = Date.now } = {}) {
 const router = Router();
-let lastAttempt = 0;
+let lastAttempt = -Infinity;
+let pending = null;
 
-// Concurrent callers share one run via seedSchedule's in-flight map; the stamp
-// is set before awaiting so a burst of requests starts exactly one seed.
+// Requests that arrive while a seed is running wait for it (so they read the
+// games it adds, not an empty table); the cooldown only applies when nothing is
+// running. The attempt is stamped before awaiting, so a burst starts one seed.
 function maybeSeed(season, retryAfterMs) {
-  if (Date.now() - lastAttempt < retryAfterMs) return Promise.resolve();
-  lastAttempt = Date.now();
-  return seed(season);
+  if (pending) return pending;
+  if (now() - lastAttempt < retryAfterMs) return Promise.resolve();
+  lastAttempt = now();
+  pending = Promise.resolve(seed(season)).finally(() => { pending = null; });
+  return pending;
 }
 
 function enrichGame(g) {

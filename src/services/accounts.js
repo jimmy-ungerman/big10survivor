@@ -30,10 +30,22 @@ export function findUserByUsername(username) {
   return query('SELECT * FROM users WHERE username = $1 COLLATE NOCASE', [username]).rows[0];
 }
 
-// Inserts a user and returns its id, or null if the username was taken. Callers
-// must not await between checking for a free name and calling this — the
-// unique index is the backstop if two requests still race.
+// Login lookup. An exact match on what was typed wins, so a legacy account
+// stored with odd spacing or a case-colliding twin can still sign in with its
+// own spelling. Failing that, fall back to a case-insensitive match on the
+// trimmed name, but only when it identifies exactly one account.
+export function findUserForLogin(typed) {
+  const exact = query('SELECT * FROM users WHERE username = $1 COLLATE BINARY', [typed]).rows[0];
+  if (exact) return exact;
+  const rows = query('SELECT * FROM users WHERE username = $1 COLLATE NOCASE LIMIT 2', [typed.trim()]).rows;
+  return rows.length === 1 ? rows[0] : undefined;
+}
+
+// Inserts a user and returns its id, or null if the username was taken. The
+// name is checked here, synchronously with the insert, so every caller is
+// covered even where the unique index could not be created.
 export function createUser({ username, passwordHash, fullName, isAdmin = false, mustChangePassword = false }) {
+  if (findUserByUsername(username)) return null;
   try {
     const result = query(
       `INSERT INTO users (username, password_hash, full_name, is_admin, must_change_password)

@@ -71,7 +71,7 @@ describe('seedSchedule', () => {
 
 describe('GET /games on an unseeded season', () => {
   let app, seeds;
-  const start = async (seed) => { app = await startApp({ '/games': createGamesRouter({ seed }) }); };
+  const start = async (seed, extra = {}) => { app = await startApp({ '/games': createGamesRouter({ seed, ...extra }) }); };
   after(() => app?.close());
   beforeEach(async () => { resetWorld(); await app?.close(); app = null; });
 
@@ -101,10 +101,43 @@ describe('GET /games on an unseeded season', () => {
     assert.equal(seeds, 0);
   });
 
-  test('a seed failure is a 500 and does not stick', async () => {
+  test('requests arriving mid-seed wait for it and see the games it adds', async () => {
     seeds = 0;
-    await start(async () => { seeds++; throw new Error('db down'); });
+    let release;
+    const gate = new Promise(r => { release = r; });
+    await start(async () => { seeds++; await gate; addGame({ home: 'Michigan', away: 'Purdue' }); });
+    const pending = [app.anon.get('/games'), app.anon.get('/games/schedule'), app.anon.get('/games')];
+    await sleep(30); // all three are now in flight, behind the one seed
+    release();
+    const [current, schedule, again] = await Promise.all(pending);
+    assert.equal(seeds, 1);
+    assert.equal(current.body.games.length, 1);
+    assert.equal(Object.keys(schedule.body.schedule).length, 1);
+    assert.equal(again.body.games.length, 1);
+  });
+
+  test('after a failed seed there is no immediate retry, then it recovers once the cooldown passes', async () => {
+    seeds = 0;
+    let clock = 1_000_000, failing = true;
+    await start(async () => {
+      seeds++;
+      if (failing) throw new Error('db down');
+      addGame({ home: 'Michigan', away: 'Purdue' });
+    }, { now: () => clock });
+
     assert.equal((await app.anon.get('/games')).status, 500);
+    assert.equal(seeds, 1);
+
+    const soon = await app.anon.get('/games'); // inside the cooldown: no new attempt
+    assert.equal(soon.status, 200);
+    assert.deepEqual(soon.body.games, []);
+    assert.equal(seeds, 1);
+
+    failing = false;
+    clock += 61 * 1000;
+    const recovered = await app.anon.get('/games');
+    assert.equal(seeds, 2);
+    assert.equal(recovered.body.games.length, 1);
   });
 });
 

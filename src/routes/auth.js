@@ -5,7 +5,7 @@ import { query } from '../db/index.js';
 import { requireAuth } from '../middleware/auth.js';
 import { addEntry, getSeasonState, userPayload } from '../services/season.js';
 import { JWT_SECRET } from '../config.js';
-import { parseNewAccount, isValidPassword, findUserByUsername, createUser, userCount } from '../services/accounts.js';
+import { parseNewAccount, isValidPassword, findUserByUsername, findUserForLogin, createUser, userCount } from '../services/accounts.js';
 
 const router = Router();
 
@@ -37,15 +37,11 @@ router.post('/register', async (req, res) => {
 
   const passwordHash = await bcrypt.hash(password, 10);
 
-  // Nothing below awaits, so the name check, the "first user is admin" decision
-  // and the insert can't interleave with another sign-up that was hashing too.
+  // Nothing below awaits, so the "first user is admin" decision and the insert
+  // (which re-checks the name) can't interleave with a sign-up that was hashing too.
   if (!getSeasonState().registrationOpen) {
     return res.status(403).json({ error: 'Registration is closed — sign-ups have been locked for the season' });
   }
-  if (findUserByUsername(username)) {
-    return res.status(409).json({ error: 'Username already taken' });
-  }
-
   const isAdmin = userCount() === 0;
   const userId = createUser({ username, passwordHash, fullName, isAdmin });
   if (userId === null) {
@@ -65,11 +61,11 @@ router.post('/register', async (req, res) => {
 router.post('/login', async (req, res) => {
   const { username, password } = req.body ?? {};
 
-  if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password) {
+  if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
     return res.status(400).json({ error: 'Username and password required' });
   }
 
-  const user = findUserByUsername(username.trim());
+  const user = findUserForLogin(username);
 
   if (!user) {
     return res.status(401).json({ error: 'Invalid username or password' });

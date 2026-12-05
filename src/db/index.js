@@ -30,6 +30,21 @@ export function query(sql, params = []) {
   return { rows: [], lastInsertRowid: result?.lastInsertRowid };
 }
 
+// Backstop for case-insensitive unique usernames. The one failure we tolerate is
+// an old database that already holds two names differing only by case (it still
+// has to start; sign-up falls back to the application-level check). Anything
+// else, such as a locked database, is a real fault and is rethrown.
+export function ensureUsernameIndex(database = db) {
+  try {
+    database.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_nocase ON users(username COLLATE NOCASE)');
+    return true;
+  } catch (err) {
+    if (!/UNIQUE constraint failed/.test(err.message)) throw err;
+    console.warn('Existing usernames collide when case is ignored; not enforcing a unique index:', err.message);
+    return false;
+  }
+}
+
 export function initDb() {
   const schema = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
   db.exec(schema);
@@ -72,13 +87,7 @@ export function initDb() {
     `);
   }
 
-  // Backstop for case-insensitive unique usernames. Guarded so an old database
-  // that already holds two names differing only by case still starts up.
-  try {
-    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_nocase ON users(username COLLATE NOCASE)');
-  } catch (err) {
-    console.warn('Could not enforce case-insensitive usernames:', err.message);
-  }
+  ensureUsernameIndex();
 
   migrateToSeasons();
 
