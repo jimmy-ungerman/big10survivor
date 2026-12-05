@@ -38,13 +38,18 @@ export function createPlanWriter({ save, acknowledged = {}, onStatus = () => {} 
   let acked = sanitizePlan(acknowledged);
   let latest = acked;
   let failed = false;
-  let running = null;
+  // `busy` is set and cleared synchronously around the loop. Tracking it with a
+  // promise's lifetime instead left a window, after the loop had finished but
+  // before the promise settled, in which a new submit saw "running" and its edit
+  // was never sent.
+  let busy = false;
+  let current = Promise.resolve();
 
   const same = (a, b) => serializePlan(a) === serializePlan(b);
 
-  function start() {
-    if (running) return running;
-    running = (async () => {
+  async function drain() {
+    busy = true;
+    try {
       while (!failed && !same(latest, acked)) {
         const sent = latest;
         onStatus('saving');
@@ -55,9 +60,16 @@ export function createPlanWriter({ save, acknowledged = {}, onStatus = () => {} 
           failed = true;
         }
       }
-      onStatus(failed ? 'failed' : 'idle');
-    })().finally(() => { running = null; });
-    return running;
+    } finally {
+      busy = false;
+    }
+    onStatus(failed ? 'failed' : 'idle');
+  }
+
+  function start() {
+    if (busy) return current; // the loop re-reads `latest` after each save
+    current = drain();
+    return current;
   }
 
   return {
@@ -76,12 +88,12 @@ export function createPlanWriter({ save, acknowledged = {}, onStatus = () => {} 
     // shouldn't cause an upload by itself: if nothing was pending, just treat
     // the cleaned plan as the baseline. It reaches the server with the next real edit.
     rebase(prev, next) {
-      if (!running && same(prev, acked)) {
+      if (!busy && same(prev, acked)) {
         acked = sanitizePlan(next);
         latest = acked;
       }
     },
     // Resolves once every queued save has finished.
-    idle: () => running ?? Promise.resolve(),
+    idle: () => (busy ? current : Promise.resolve()),
   };
 }

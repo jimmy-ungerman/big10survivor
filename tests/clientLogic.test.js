@@ -133,6 +133,18 @@ describe('createPlanWriter', () => {
     await w.idle();
   });
 
+  test('an edit made in the same tick as a no-op submit is still sent', async () => {
+    const { save, calls } = deferredSave();
+    const w = createPlanWriter({ save, acknowledged: {} });
+    w.submit({});                   // nothing to send (matches the server)...
+    w.submit({ 1: ['Iowa'] });      // ...and an edit arrives before any microtask runs
+    await tick();
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].plan, { 1: ['Iowa'] });
+    calls[0].resolve();
+    await w.idle();
+  });
+
   test('idle resolves immediately when nothing is queued', async () => {
     const w = createPlanWriter({ save: async () => {}, acknowledged: {} });
     await w.idle();
