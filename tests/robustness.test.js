@@ -372,18 +372,23 @@ describe('opening the next season', () => {
 
   test('an internal error is not echoed to the client, but a named incomplete schedule is', async () => {
     const log = quiet();
-    app = await open(createAdminRouter({ seed: seedWith(async () => { throw new Error('SQLITE_CONSTRAINT: UNIQUE failed: games.espn_id'); }) }));
-    const leaky = await app.as(admin, { admin: true }).post('/admin/seasons', { entryFee: 25 });
-    assert.equal(leaky.status, 502);
-    assert.doesNotMatch(leaky.body.error, /SQLITE|espn_id/);
-    await app.close();
+    const post = async (error) => {
+      const router = createAdminRouter({ seed: seedWith(async () => { throw error; }) });
+      const server = await open(router);
+      try { return await server.as(admin, { admin: true }).post('/admin/seasons', { entryFee: 25 }); }
+      finally { await server.close(); } // always, or a failed assertion leaves a server holding the process open
+    };
+    try {
+      const leaky = await post(new Error('SQLITE_CONSTRAINT: UNIQUE failed: games.espn_id'));
+      assert.equal(leaky.status, 502);
+      assert.doesNotMatch(leaky.body.error, /SQLITE|espn_id/);
 
-    app = await open(createAdminRouter({ seed: seedWith(async () => { throw new IncompleteScheduleError('ESPN failed to load week 5 of the 2028 schedule'); }) }));
-    const named = await app.as(admin, { admin: true }).post('/admin/seasons', { entryFee: 25 });
-    assert.equal(named.status, 502);
-    assert.match(named.body.error, /week 5/);
-    log.mock.restore();
-    await app.close(); app = null;
+      const named = await post(new IncompleteScheduleError('ESPN failed to load week 5 of the 2028 schedule'));
+      assert.equal(named.status, 502);
+      assert.match(named.body.error, /week 5/);
+    } finally {
+      log.mock.restore();
+    }
   });
 
   test('a complete schedule opens the season', async () => {
