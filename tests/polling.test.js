@@ -74,11 +74,39 @@ describe('which games the score poller asks ESPN about', () => {
     assert.equal(calls.length, 0);
   });
 
-  test('finished, postponed and cancelled games are never polled', async () => {
+  test('a postponed game is polled like any other, so a same-day resume is seen; finished and cancelled games are not', async () => {
     addUser(); addUser();
     finishGame(addGame({ week: 5, home: 'Michigan', away: 'Purdue' }), 20, 10);
-    addGame({ week: 5, home: 'Iowa', away: 'Indiana', startsIn: -HOUR, status: 'postponed' });
+    const postponed = addGame({ week: 6, home: 'Iowa', away: 'Indiana', startsIn: -HOUR, status: 'postponed' });
     addGame({ week: 5, home: 'Ohio State', away: 'Rutgers', startsIn: -HOUR, status: 'cancelled' });
+    const { calls, fetchScores } = spy();
+    await updateScores({ fetchScores });
+    assert.deepEqual(calls, [{ ids: [espnId(postponed)], weeks: [6] }]);   // its id and its week, nothing else
+  });
+
+  test('a postponed game that starts more than the lead time away is not polled', async () => {
+    addUser(); addUser();
+    addGame({ week: 5, home: 'Michigan', away: 'Purdue', startsIn: 8 * HOUR, status: 'postponed' });
+    addGame({ week: 6, home: 'Iowa', away: 'Indiana', startsIn: 3 * 24 * HOUR, status: 'postponed' });
+    const { calls, fetchScores } = spy();
+    await updateScores({ fetchScores });
+    assert.equal(calls.length, 0);
+  });
+
+  test('a postponed game inside the lead time is polled, and one long past is left to the daily refresh', async () => {
+    addUser(); addUser();
+    const soon = addGame({ week: 5, home: 'Michigan', away: 'Purdue', startsIn: 2 * HOUR, status: 'postponed' });
+    addGame({ week: 6, home: 'Iowa', away: 'Indiana', startsIn: -30 * HOUR, status: 'postponed' }); // past the give-up point
+    const { calls, fetchScores } = spy();
+    await updateScores({ fetchScores });
+    assert.deepEqual(calls, [{ ids: [espnId(soon)], weeks: [5] }]);
+  });
+
+  test('a finished game or a cancelled one is never polled, however close its kickoff', async () => {
+    addUser(); addUser();
+    finishGame(addGame({ week: 5, home: 'Michigan', away: 'Purdue' }), 20, 10);
+    addGame({ week: 5, home: 'Ohio State', away: 'Rutgers', startsIn: -HOUR, status: 'cancelled' });
+    addGame({ week: 6, home: 'Iowa', away: 'Indiana', startsIn: 5 * MINUTE, status: 'cancelled' });
     const { calls, fetchScores } = spy();
     await updateScores({ fetchScores });
     assert.equal(calls.length, 0);

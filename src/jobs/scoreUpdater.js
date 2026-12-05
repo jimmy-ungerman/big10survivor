@@ -30,8 +30,10 @@ export const scoreUpdaterIdle = () => inFlight ?? Promise.resolve();
 // kickoff and a player who picked that game needs to hear about it in time to pick
 // again; anything announced earlier is caught by the daily schedule refresh. A game
 // 24 hours past kickoff that still isn't final is left to that refresh too, so a game
-// ESPN stopped reporting can't be polled forever. Postponed and cancelled games are
-// not polled: the refresh also notices when one is rescheduled.
+// ESPN stopped reporting can't be polled forever. A postponed game uses the same
+// window, so one that resumes the same day (a weather delay, say) is seen; a game
+// postponed to another day isn't asked about until it is near, and the refresh
+// notices the new date. Cancelled games stay out: they never come back.
 export const POLL_LEAD_MS = 3 * 60 * 60 * 1000;
 export const POLL_GIVE_UP_MS = 24 * 60 * 60 * 1000;
 
@@ -45,7 +47,7 @@ async function runUpdate({ fetchScores = fetchLiveScores, now = () => new Date()
     const nowMs = now().getTime();
     const { rows: candidates } = query(
       `SELECT espn_id, week_number, status, commence_time FROM games
-       WHERE season = $1 AND status IN ('scheduled', 'in_progress')`,
+       WHERE season = $1 AND status IN ('scheduled', 'in_progress', 'postponed')`,
       [season]
     );
     const activeGames = candidates.filter(g => {
