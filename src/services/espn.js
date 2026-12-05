@@ -126,12 +126,17 @@ export async function getFullSchedule(year, maxWeek = REGULAR_SEASON_WEEKS, fetc
   return { season: year, schedule, failedWeeks };
 }
 
-export async function fetchLiveScores(espnIds, year, fetchOptions) {
+// Every week ESPN might list a game under, used when the caller doesn't know which.
+const ALL_WEEKS = Array.from({ length: 15 }, (_, i) => i + 1);
+
+// `weeks` limits the lookup to the weeks the games are in; the other options go to fetchWeek.
+export async function fetchLiveScores(espnIds, year, { weeks = ALL_WEEKS, ...fetchOptions } = {}) {
   if (!espnIds || espnIds.length === 0) return [];
 
+  const wanted = new Set(espnIds);
   const results = [];
-  // Walk the season's weeks until all of the IDs are found
-  for (let week = 1; week <= 15; week++) {
+  // Walk the weeks until all of the IDs are found
+  for (const week of weeks) {
     const { events, ok, status, kind } = await fetchWeek(year, week, fetchOptions);
     if (!ok) {
       // One week's URL missing, or one week's body unusable, doesn't mean the
@@ -141,12 +146,12 @@ export async function fetchLiveScores(espnIds, year, fetchOptions) {
       break;
     }
     for (const event of events) {
-      if (espnIds.includes(event.id)) {
+      if (wanted.has(event.id)) {
         const parsed = parseEvents([event]);
         if (parsed.length) results.push(parsed[0]);
       }
     }
-    if (results.length === espnIds.length) break;
+    if (results.length === wanted.size) break;
   }
 
   return results;

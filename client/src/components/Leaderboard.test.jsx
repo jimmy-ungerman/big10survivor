@@ -49,6 +49,27 @@ describe('Leaderboard polling', () => {
   });
 });
 
+describe('Leaderboard polling in a hidden tab', () => {
+  const setHidden = hidden => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  };
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => { vi.useRealTimers(); Object.defineProperty(document, 'hidden', { configurable: true, get: () => false }); });
+
+  test('does not refresh while hidden, and catches up when the tab comes back', async () => {
+    api.getLeaderboard.mockResolvedValue(payload(player(2, 'alice')));
+    await mount();
+    expect(api.getLeaderboard).toHaveBeenCalledTimes(1);
+    setHidden(true);
+    await nextPoll(); await nextPoll(); await nextPoll();
+    expect(api.getLeaderboard).toHaveBeenCalledTimes(1);   // three minutes hidden, no requests
+    setHidden(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(api.getLeaderboard).toHaveBeenCalledTimes(2);   // refreshed on return
+  });
+});
+
 describe('payment toggle errors', () => {
   test('a failed toggle is announced next to that player only', async () => {
     api.getLeaderboard.mockResolvedValue(payload(player(2, 'alice'), player(3, 'bob')));

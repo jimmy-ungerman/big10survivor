@@ -3,7 +3,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { query } from '../db/index.js';
 import { normalizeBigTenName, BIG_TEN_TEAMS } from '../services/espn.js';
 import { currentSeason as getSeason, getCurrentWeek } from '../services/schedule.js';
-import { getSeasonState, getWinnerIds } from '../services/season.js';
+import { getSeasonState } from '../services/season.js';
 import { isPickVisible } from '../services/pickVisibility.js';
 import { doublePickPlan } from '../services/doublePickPlan.js';
 
@@ -13,12 +13,12 @@ router.get('/', requireAuth, (req, res) => {
   // Current week/season — derived from the DB (see services/schedule.js)
   const currentSeason = getSeason();
   const currentWeek = getCurrentWeek(currentSeason);
-  const { entryFee, over } = getSeasonState();
+  const { entryFee, over, winnerIds: winningIds } = getSeasonState();
 
   // Co-winners can all have been eliminated in the same week; they still won, so
   // once the season is over they aren't reported as eliminated.
   const now = new Date();
-  const winnerIds = new Set(over ? getWinnerIds(currentSeason) : []);
+  const winnerIds = new Set(winningIds);
 
   // Only players who joined this season
   const { rows: users } = query(
@@ -30,17 +30,25 @@ router.get('/', requireAuth, (req, res) => {
     [currentSeason]
   );
 
+  // Every player's picks in one query, grouped here: one query per player grew with
+  // the size of the pool.
+  const { rows: everyPick } = query(
+    `SELECT p.*, g.home_team, g.away_team, g.home_abbr, g.away_abbr,
+            g.commence_time, g.status as game_status
+     FROM picks p
+     JOIN games g ON p.game_id = g.id
+     WHERE p.season = $1
+     ORDER BY p.week_number ASC, p.id ASC`,
+    [currentSeason]
+  );
+  const picksByUser = new Map();
+  for (const pick of everyPick) {
+    if (!picksByUser.has(pick.user_id)) picksByUser.set(pick.user_id, []);
+    picksByUser.get(pick.user_id).push(pick);
+  }
+
   const leaderboard = users.map(user => {
-    // Get all picks for this season
-    const { rows: allSeasonPicks } = query(
-      `SELECT p.*, g.home_team, g.away_team, g.home_abbr, g.away_abbr,
-              g.commence_time, g.status as game_status
-       FROM picks p
-       JOIN games g ON p.game_id = g.id
-       WHERE p.user_id = $1 AND p.season = $2
-       ORDER BY p.week_number ASC`,
-      [user.id, currentSeason]
-    );
+    const allSeasonPicks = picksByUser.get(user.id) ?? [];
 
     // Other players' picks stay hidden until their game kicks off. Filtering
     // here keeps every derived field (teams used, history, counts) from leaking

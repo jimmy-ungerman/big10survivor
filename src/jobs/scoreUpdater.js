@@ -24,24 +24,41 @@ export function updateScores(options = {}) {
 // Resolves when no update is running (used on shutdown).
 export const scoreUpdaterIdle = () => inFlight ?? Promise.resolve();
 
-async function runUpdate({ fetchScores = fetchLiveScores } = {}) {
+// ESPN is only asked about games that can be changing: in progress, or starting
+// within the lead time, or past their kickoff but not yet marked live. The lead is
+// hours, not minutes, because a postponement or cancellation is announced well before
+// kickoff and a player who picked that game needs to hear about it in time to pick
+// again; anything announced earlier is caught by the daily schedule refresh. A game
+// 24 hours past kickoff that still isn't final is left to that refresh too, so a game
+// ESPN stopped reporting can't be polled forever. Postponed and cancelled games are
+// not polled: the refresh also notices when one is rescheduled.
+export const POLL_LEAD_MS = 3 * 60 * 60 * 1000;
+export const POLL_GIVE_UP_MS = 24 * 60 * 60 * 1000;
+
+async function runUpdate({ fetchScores = fetchLiveScores, now = () => new Date() } = {}) {
   try {
-    // Get all games that are not yet complete, and poll ESPN for their
-    // live scores. This is best-effort: skipped entirely once every game
-    // in the DB is already complete (e.g. after the season ends, or a
-    // pick gets manually backfilled onto an old game with no other
-    // active games left) — but pending-pick resolution below must NOT
-    // be gated on this, or picks on already-complete games would never
-    // resolve in that situation.
+    // Poll ESPN for the live scores of the games that can be changing right now.
+    // This is best-effort, and skipped entirely on a day with nothing live or about
+    // to start, but pending-pick resolution below must NOT be gated on it, or picks
+    // on already-complete games would never resolve in that situation.
     const season = currentSeason();
-    const { rows: activeGames } = query(
-      `SELECT * FROM games WHERE season = $1 AND status != 'complete'`,
+    const nowMs = now().getTime();
+    const { rows: candidates } = query(
+      `SELECT espn_id, week_number, status, commence_time FROM games
+       WHERE season = $1 AND status IN ('scheduled', 'in_progress')`,
       [season]
     );
+    const activeGames = candidates.filter(g => {
+      const kickoff = Date.parse(g.commence_time);
+      const startsSoon = !(kickoff > nowMs + POLL_LEAD_MS); // also true for a kickoff time we can't read
+      return (g.status === 'in_progress' || startsSoon) && !(nowMs - kickoff > POLL_GIVE_UP_MS);
+    });
 
     if (activeGames.length > 0) {
       const espnIds = activeGames.map(g => g.espn_id);
-      const liveScores = await fetchScores(espnIds, season);
+      // Only the weeks those games are in, not the whole season.
+      const weeks = [...new Set(activeGames.map(g => g.week_number))].sort((a, b) => a - b);
+      const liveScores = await fetchScores(espnIds, season, { weeks });
 
       // One commit for the whole poll, not one per game.
       transaction(() => {
