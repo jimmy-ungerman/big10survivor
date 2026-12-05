@@ -101,3 +101,13 @@ CREATE TABLE IF NOT EXISTS season_entries (
   joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (user_id, season)
 );
+
+-- Indexes for the lookups the app runs on every request or poll. The UNIQUE
+-- constraints above only help lookups that start with their first column
+-- (picks by user, planned picks by user); these cover the rest.
+CREATE INDEX IF NOT EXISTS idx_games_season_week ON games(season, week_number);
+CREATE INDEX IF NOT EXISTS idx_picks_season_week ON picks(season, week_number);
+CREATE INDEX IF NOT EXISTS idx_picks_user_season ON picks(user_id, season);
+CREATE INDEX IF NOT EXISTS idx_picks_game ON picks(game_id);
+CREATE INDEX IF NOT EXISTS idx_planned_picks_season_week ON planned_picks(season, week_number);
+CREATE INDEX IF NOT EXISTS idx_season_entries_season ON season_entries(season);

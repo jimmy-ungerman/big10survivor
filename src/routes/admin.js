@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { MIN_PASSWORD_LENGTH } from '../../shared/passwordPolicy.js';
 import { requireAdmin } from '../middleware/auth.js';
-import { query } from '../db/index.js';
+import { query, transaction } from '../db/index.js';
 import { currentSeason, getCurrentWeek, seedSchedule, IncompleteScheduleError } from '../services/schedule.js';
 import { addEntry, getEntry, getSeasonState, lastEntryTime } from '../services/season.js';
 import { parseNewAccount, isValidPassword, findUserByUsername, createUser } from '../services/accounts.js';
@@ -163,14 +163,17 @@ router.post('/users', requireAdmin, async (req, res) => {
   const passwordHash = await bcrypt.hash(password, 10);
 
   // No awaits from here on, so a simultaneous create of the same name can't slip in.
-  const userId = createUser({ username, passwordHash, fullName, mustChangePassword: true });
+  // The account and its season entry are created together. Off-season there's
+  // nothing to join: they opt in when the next one opens.
+  const userId = transaction(() => {
+    const id = createUser({ username, passwordHash, fullName, mustChangePassword: true });
+    const season = getSeasonState();
+    if (id !== null && !season.over) addEntry(id, season.year, { isPaid });
+    return id;
+  });
   if (userId === null) {
     return res.status(409).json({ error: 'Username already taken' });
   }
-
-  // Off-season there's nothing to join — they opt in when the next one opens.
-  const season = getSeasonState();
-  if (!season.over) addEntry(userId, season.year, { isPaid });
 
   res.json({
     user: {

@@ -18,16 +18,77 @@ if (dbDir) {
 const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL');
 db.exec('PRAGMA foreign_keys = ON');
+// Wait for a lock instead of failing at once with "database is locked" (a backup,
+// a shell session, or the app's own overlapping work).
+db.exec('PRAGMA busy_timeout = 5000');
+
+// Prepared statements, kept by their SQL text. Preparing is the costly part of
+// running a query, and the app runs the same few hundred statements over and over.
+// A statement survives a schema change (SQLite re-prepares it itself), and the cache
+// is bounded in case a caller ever builds SQL dynamically.
+const MAX_STATEMENTS = 200;
+const statements = new Map();
+let cacheHits = 0;
+let cacheMisses = 0;
+
+function statementFor(sql) {
+  const cached = statements.get(sql);
+  if (cached) { cacheHits += 1; return cached; }
+  cacheMisses += 1;
+  const normalized = sql.replace(/\$(\d+)/g, '@p$1');
+  const entry = {
+    stmt: db.prepare(normalized),
+    isRead: /^\s*SELECT\b/i.test(normalized) || /\bRETURNING\b/i.test(normalized),
+  };
+  if (statements.size >= MAX_STATEMENTS) statements.delete(statements.keys().next().value); // oldest
+  statements.set(sql, entry);
+  return entry;
+}
 
 export function query(sql, params = []) {
-  const normalized = sql.replace(/\$(\d+)/g, '@p$1');
+  const { stmt, isRead } = statementFor(sql);
   const namedParams = {};
   params.forEach((val, i) => { namedParams[`p${i + 1}`] = val; });
-  const stmt = db.prepare(normalized);
-  const isRead = /^\s*SELECT\b/i.test(normalized) || /\bRETURNING\b/i.test(normalized);
   if (isRead) return { rows: stmt.all(namedParams) };
   const result = stmt.run(namedParams);
   return { rows: [], lastInsertRowid: result?.lastInsertRowid };
+}
+
+export const cacheStats = () => ({ size: statements.size, max: MAX_STATEMENTS, hits: cacheHits, misses: cacheMisses });
+
+// What this connection is actually using (for tests and diagnostics).
+export function connectionSettings() {
+  const one = pragma => Object.values(db.prepare(`PRAGMA ${pragma}`).get())[0];
+  return { busyTimeoutMs: one('busy_timeout'), journalMode: one('journal_mode'), foreignKeys: one('foreign_keys') };
+}
+
+// Runs `fn` as one unit: everything it writes is committed together, or none of it
+// if it throws (the error is rethrown). Calls nest, an inner failure being undone on
+// its own if the outer function catches it.
+//
+// `fn` must be synchronous. This is a single connection shared by every request, so a
+// transaction left open across an `await` would sweep in whatever other requests
+// write in the meantime.
+let transactionDepth = 0;
+export function transaction(fn) {
+  const outermost = transactionDepth === 0;
+  const savepoint = `sp${transactionDepth}`;
+  db.exec(outermost ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${savepoint}`);
+  transactionDepth += 1;
+  try {
+    const result = fn();
+    if (result && typeof result.then === 'function') {
+      result.then(() => {}, () => {}); // it will run unprotected; don't also report it as unhandled
+      throw new Error('transaction() needs a synchronous function: awaiting inside it would leave the transaction open while other requests run');
+    }
+    db.exec(outermost ? 'COMMIT' : `RELEASE ${savepoint}`);
+    return result;
+  } catch (err) {
+    db.exec(outermost ? 'ROLLBACK' : `ROLLBACK TO ${savepoint}; RELEASE ${savepoint}`);
+    throw err;
+  } finally {
+    transactionDepth -= 1;
+  }
 }
 
 // Backstop for case-insensitive unique usernames. The one failure we tolerate is
@@ -123,8 +184,7 @@ function migrateToSeasons() {
     query('SELECT MAX(season) AS y FROM games').rows[0].y ??
     new Date().getFullYear();
 
-  db.exec('BEGIN');
-  try {
+  transaction(() => {
     query(
       'INSERT INTO seasons (year, entry_fee, registration_closes_at) VALUES ($1, $2, $3)',
       [year, ENTRY_FEE, REGISTRATION_CLOSES_AT.toISOString()]
@@ -135,11 +195,7 @@ function migrateToSeasons() {
        FROM users`,
       [year]
     );
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
 // Checkpoints the WAL into the main file and closes the connection. Called on
@@ -148,6 +204,8 @@ let closed = false;
 export function closeDb() {
   if (closed) return;
   closed = true;
+  statements.clear();
+  try { db.exec('PRAGMA optimize'); } catch {}          // refresh the query planner's statistics
   try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch {}
   db.close();
 }

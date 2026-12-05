@@ -1,5 +1,5 @@
 import cron from 'node-cron';
-import { query } from '../db/index.js';
+import { query, transaction } from '../db/index.js';
 import { REGULAR_SEASON_WEEKS } from '../config.js';
 import { getFullSchedule } from './espn.js';
 import { currentSeason } from './season.js';
@@ -77,14 +77,18 @@ async function runSeed(season, fetchSchedule, strict) {
     console.warn(`Schedule seeder: ${message}; keeping the weeks that loaded.`);
   }
 
+  // One unit, and one commit instead of one per game: a game that can't be stored
+  // leaves none of the others behind.
   let count = 0;
   const weeks = Object.keys(schedule).map(Number).sort((a, b) => a - b);
-  for (const week of weeks) {
-    for (const event of schedule[week]) {
-      upsertGame(event, week, season);
-      count++;
+  transaction(() => {
+    for (const week of weeks) {
+      for (const event of schedule[week]) {
+        upsertGame(event, week, season);
+        count++;
+      }
     }
-  }
+  });
 
   if (count > 0) {
     console.log(`Schedule seeder: upserted ${count} games for ${season}`);

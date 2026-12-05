@@ -1,5 +1,5 @@
 import cron from 'node-cron';
-import { query } from '../db/index.js';
+import { query, transaction } from '../db/index.js';
 import { currentSeason, getCurrentWeek } from '../services/schedule.js';
 import { normalizeBigTenName } from '../services/espn.js';
 import { submitPick, PickError } from '../services/pickSubmission.js';
@@ -68,8 +68,11 @@ export async function applyPlannedPicks() {
       const pickedTeam = normalizeBigTenName(game.home_team) === row.team_name ? 'home' : 'away';
 
       try {
-        submitPick({ userId: row.user_id, gameId: game.id, pickedTeam });
-        query('DELETE FROM planned_picks WHERE id = $1', [row.id]);
+        // The pick and the removal of its plan stand or fall together.
+        transaction(() => {
+          submitPick({ userId: row.user_id, gameId: game.id, pickedTeam });
+          query('DELETE FROM planned_picks WHERE id = $1', [row.id]);
+        });
         console.log(`Auto-picked ${row.team_name} (week ${week}) for user ${row.user_id}`);
       } catch (err) {
         // Expected/benign: already picked this game, team already used some
