@@ -85,7 +85,8 @@ router.get('/', requireAuth, (req, res) => {
         commence_time: p.commence_time,
       }));
 
-    // Count weeks survived (weeks where all picks resulted in win, or week is still in progress)
+    // Weeks survived: weeks where every pick has won. A week with a pick still
+    // pending or lost doesn't count (yet).
     const weekGroups = {};
     for (const pick of seasonPicks) {
       if (!weekGroups[pick.week_number]) weekGroups[pick.week_number] = [];
@@ -93,7 +94,7 @@ router.get('/', requireAuth, (req, res) => {
     }
 
     let weeksSurvived = 0;
-    for (const [weekNum, weekPicks] of Object.entries(weekGroups)) {
+    for (const weekPicks of Object.values(weekGroups)) {
       const allWins = weekPicks.every(p => p.result === 'win');
       if (allWins) weeksSurvived++;
     }
@@ -142,12 +143,18 @@ router.get('/', requireAuth, (req, res) => {
     };
   });
 
-  // Sort: active users first by weeks survived desc, then eliminated users by eliminated_week desc
+  // Active players first, then eliminated players. Within each group: weeks
+  // survived (most first), then, for eliminated players, the later they went out
+  // the higher they rank (someone whose week was voided can have the same wins as
+  // someone who went out earlier), then name so the order never depends on
+  // sign-up order.
   leaderboard.sort((a, b) => {
-    if (a.isEliminated !== b.isEliminated) {
-      return a.isEliminated ? 1 : -1;
-    }
-    return b.weeksSurvived - a.weeksSurvived;
+    if (a.isEliminated !== b.isEliminated) return a.isEliminated ? 1 : -1;
+    return (
+      b.weeksSurvived - a.weeksSurvived ||
+      (b.eliminatedWeek ?? 0) - (a.eliminatedWeek ?? 0) ||
+      a.username.localeCompare(b.username)
+    );
   });
 
   const totalPot = users.length * entryFee;

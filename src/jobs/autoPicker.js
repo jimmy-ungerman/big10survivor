@@ -28,6 +28,13 @@ export async function applyPlannedPicks() {
     const week = getCurrentWeek(season);
     if (!week) return;
 
+    // A plan for a week that has passed can never be delivered. Without this,
+    // one that failed (team already used, cap reached) would be retried forever.
+    query(
+      'DELETE FROM planned_picks WHERE season < $1 OR (season = $1 AND week_number < $2)',
+      [season, week]
+    );
+
     const { rows: planned } = query(
       `SELECT pp.id, pp.user_id, pp.team_name
        FROM planned_picks pp

@@ -258,7 +258,7 @@ export default function PlanningSheet() {
         <div>
           <h2 className="text-base font-semibold text-white">Season Plan — {scheduleData.season}</h2>
           <p className="text-xs text-gray-500 mt-0.5">
-            {actualPicks.length} locked · {totalPlanned} planned · {18 - totalUsedTeams} teams left
+            {actualPicks.length} locked · {totalPlanned} planned · {BIG_TEN_TEAMS.length - totalUsedTeams} teams left
           </p>
           <p className={`text-xs mt-0.5 font-medium ${doublePickWeeksNeeded === 0 ? 'text-green-500' : 'text-amber-400'}`}>
             {doublePickWeeksNeeded === 0
