@@ -1,5 +1,5 @@
 import cron from 'node-cron';
-import { query } from '../db/index.js';
+import { query, transaction } from '../db/index.js';
 import { fetchLiveScores } from '../services/espn.js';
 import { calculateResult } from '../services/results.js';
 import { currentSeason } from '../services/schedule.js';
@@ -43,17 +43,20 @@ async function runUpdate({ fetchScores = fetchLiveScores } = {}) {
       const espnIds = activeGames.map(g => g.espn_id);
       const liveScores = await fetchScores(espnIds, season);
 
-      for (const scoreData of liveScores) {
-        query(
-          `UPDATE games SET
-            status = $1,
-            home_score = $2,
-            away_score = $3,
-            updated_at = CURRENT_TIMESTAMP
-           WHERE espn_id = $4`,
-          [scoreData.status, scoreData.homeScore, scoreData.awayScore, scoreData.espnId]
-        );
-      }
+      // One commit for the whole poll, not one per game.
+      transaction(() => {
+        for (const scoreData of liveScores) {
+          query(
+            `UPDATE games SET
+              status = $1,
+              home_score = $2,
+              away_score = $3,
+              updated_at = CURRENT_TIMESTAMP
+             WHERE espn_id = $4`,
+            [scoreData.status, scoreData.homeScore, scoreData.awayScore, scoreData.espnId]
+          );
+        }
+      });
     }
 
     // Picks on a cancelled game can never resolve — remove them first so they
@@ -70,21 +73,23 @@ async function runUpdate({ fetchScores = fetchLiveScores } = {}) {
 
     const resolvedWeeks = new Set();
 
-    for (const pick of pendingPicks) {
-      const result = calculateResult(pick, {
-        status: pick.game_status,
-        home_score: pick.home_score,
-        away_score: pick.away_score,
-      });
+    transaction(() => {
+      for (const pick of pendingPicks) {
+        const result = calculateResult(pick, {
+          status: pick.game_status,
+          home_score: pick.home_score,
+          away_score: pick.away_score,
+        });
 
-      if (result !== 'pending') {
-        query(
-          `UPDATE picks SET result = $1 WHERE id = $2`,
-          [result, pick.id]
-        );
-        resolvedWeeks.add(`${pick.season}-${pick.week_number}`);
+        if (result !== 'pending') {
+          query(
+            `UPDATE picks SET result = $1 WHERE id = $2`,
+            [result, pick.id]
+          );
+          resolvedWeeks.add(`${pick.season}-${pick.week_number}`);
+        }
       }
-    }
+    });
 
     // Check for eliminations after resolving picks
     applyEliminations(season, resolvedWeeks);
@@ -100,7 +105,13 @@ async function runUpdate({ fetchScores = fetchLiveScores } = {}) {
 // Applies losses and missed picks one week at a time, oldest first. A run that
 // catches up on several weeks must settle an earlier week before a later one can
 // decide the champion.
+// All of it commits together: a run is never left with some weeks' eliminations
+  // applied and a later week's not.
 export function applyEliminations(season, resolvedWeeks, now = new Date()) {
+  return transaction(() => applyEliminationsInTransaction(season, resolvedWeeks, now));
+}
+
+function applyEliminationsInTransaction(season, resolvedWeeks, now) {
   // Picks resolved for any other season have no champion to protect.
   for (const weekKey of resolvedWeeks) {
     const [pickSeason, weekNumber] = weekKey.split('-').map(Number);

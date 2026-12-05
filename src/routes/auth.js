@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import { query } from '../db/index.js';
+import { query, transaction } from '../db/index.js';
 import { requireAuth, authenticate, DUMMY_PASSWORD_HASH } from '../middleware/auth.js';
 import { createAttemptLimiter, createClientIp } from '../middleware/rateLimit.js';
 import { MIN_PASSWORD_LENGTH } from '../../shared/passwordPolicy.js';
@@ -61,13 +61,16 @@ export function createAuthRouter({ now, clientIp: injectedClientIp, limits: limi
       return res.status(403).json({ error: 'Registration is closed — sign-ups have been locked for the season' });
     }
     const isAdmin = userCount() === 0;
-    const userId = createUser({ username, passwordHash, fullName, isAdmin });
+    // Signing up also joins the season that's open: the account and its entry are
+    // created together, so a failure can't leave an account that isn't in the pool.
+    const userId = transaction(() => {
+      const id = createUser({ username, passwordHash, fullName, isAdmin });
+      if (id !== null) addEntry(id, getSeasonState().year);
+      return id;
+    });
     if (userId === null) {
       return res.status(409).json({ error: 'Username already taken' });
     }
-
-    // Signing up also joins the season that's open.
-    addEntry(userId, getSeasonState().year);
 
     const user = query('SELECT * FROM users WHERE id = $1', [userId]).rows[0];
     res.cookie('token', signSession(user), COOKIE_OPTS);

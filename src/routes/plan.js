@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
-import { query } from '../db/index.js';
+import { query, transaction } from '../db/index.js';
+import { parsePlan } from '../services/planValidation.js';
 
 const router = Router();
 
@@ -31,7 +32,7 @@ router.get('/', requireAuth, (req, res) => {
 // Replaces the player's entire plan for a season in one shot — mirrors how
 // the client treats planData as one blob.
 router.put('/', requireAuth, (req, res) => {
-  const { season, planData, userId: claimedUserId } = req.body;
+  const { season, planData, userId: claimedUserId } = req.body ?? {};
   const userId = req.user.userId;
 
   // The plan is replaced wholesale, so a save made for one player must never be
@@ -40,26 +41,22 @@ router.put('/', requireAuth, (req, res) => {
     return res.status(409).json({ error: 'That plan belongs to a different signed-in player' });
   }
 
-  if (!season || typeof planData !== 'object' || planData === null) {
-    return res.status(400).json({ error: 'season and planData required' });
+  if (!Number.isInteger(season)) {
+    return res.status(400).json({ error: 'season (a year) and planData required' });
   }
+  const plan = parsePlan(planData);
+  if (plan.error) return res.status(400).json({ error: plan.error });
 
-  query('DELETE FROM planned_picks WHERE user_id = $1 AND season = $2', [userId, season]);
-
-  for (const [week, teams] of Object.entries(planData)) {
-    const weekNumber = Number(week);
-    if (!Number.isInteger(weekNumber) || !Array.isArray(teams)) continue;
-
-    for (const team of teams) {
-      if (typeof team !== 'string' || !team) continue;
+  // One unit: the old plan is only removed if the new one is stored.
+  transaction(() => {
+    query('DELETE FROM planned_picks WHERE user_id = $1 AND season = $2', [userId, season]);
+    for (const [week, team] of plan.entries) {
       query(
-        `INSERT INTO planned_picks (user_id, season, week_number, team_name)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT(user_id, season, team_name) DO UPDATE SET week_number = $3`,
-        [userId, season, weekNumber, team]
+        'INSERT INTO planned_picks (user_id, season, week_number, team_name) VALUES ($1, $2, $3, $4)',
+        [userId, season, week, team]
       );
     }
-  }
+  });
 
   res.json({ ok: true });
 });

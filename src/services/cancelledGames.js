@@ -1,4 +1,4 @@
-import { query } from '../db/index.js';
+import { query, transaction } from '../db/index.js';
 
 // A cancelled game will never be played, so a pick on it can never resolve.
 // Remove those picks (freeing the team again) and keep a record in
@@ -11,13 +11,18 @@ export function voidPicksOnCancelledGames() {
      WHERE g.status = 'cancelled'`
   );
 
+  // Recording a pick as voided and removing it happen together, or not at all.
+  transaction(() => {
+    for (const p of rows) {
+      query(
+        `INSERT OR IGNORE INTO voided_picks (user_id, game_id, season, week_number, picked_team)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [p.user_id, p.game_id, p.season, p.week_number, p.picked_team]
+      );
+      query('DELETE FROM picks WHERE id = $1', [p.id]);
+    }
+  });
   for (const p of rows) {
-    query(
-      `INSERT OR IGNORE INTO voided_picks (user_id, game_id, season, week_number, picked_team)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [p.user_id, p.game_id, p.season, p.week_number, p.picked_team]
-    );
-    query('DELETE FROM picks WHERE id = $1', [p.id]);
     console.log(`Voided pick for user ${p.user_id} (week ${p.week_number}): game ${p.game_id} was cancelled`);
   }
   return rows.length;
