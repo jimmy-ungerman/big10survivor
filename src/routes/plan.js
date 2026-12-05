@@ -29,11 +29,16 @@ router.get('/', requireAuth, (req, res) => {
 });
 
 // Replaces the player's entire plan for a season in one shot — mirrors how
-// the client already treats planData as one blob (see the localStorage
-// effect in PlanningSheet.jsx).
+// the client treats planData as one blob.
 router.put('/', requireAuth, (req, res) => {
-  const { season, planData } = req.body;
+  const { season, planData, userId: claimedUserId } = req.body;
   const userId = req.user.userId;
+
+  // The plan is replaced wholesale, so a save made for one player must never be
+  // applied under another's session (a queued save can outlive a sign-out).
+  if (claimedUserId !== undefined && Number(claimedUserId) !== userId) {
+    return res.status(409).json({ error: 'That plan belongs to a different signed-in player' });
+  }
 
   if (!season || typeof planData !== 'object' || planData === null) {
     return res.status(400).json({ error: 'season and planData required' });

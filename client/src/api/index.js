@@ -51,5 +51,7 @@ export const api = {
   getSplit: () => request('GET', '/split'),
   castSplitVote: (vote) => request('POST', '/split', { vote }),
   getPlan: (season) => request('GET', `/plan?season=${season}`),
-  savePlan: (season, planData) => request('PUT', '/plan', { season, planData }),
+  // userId lets the server refuse a save that would land on a different player's
+  // plan (e.g. a queued save finishing after someone else signed in).
+  savePlan: (season, planData, userId) => request('PUT', '/plan', { season, planData, userId }),
 };
