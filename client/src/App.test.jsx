@@ -3,14 +3,19 @@ import { describe, test, expect, vi } from 'vitest';
 import { render, screen, act, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
-vi.mock('./api/index.js', () => ({ api: { me: vi.fn() } }));
+vi.mock('./api/index.js', () => ({ api: { me: vi.fn(), logout: vi.fn() } }));
 vi.mock('./pages/LoginPage.jsx', () => ({ default: () => <div>login page</div> }));
 vi.mock('./pages/RegisterPage.jsx', () => ({ default: () => <div>register page</div> }));
 vi.mock('./pages/ChangePasswordPage.jsx', () => ({ default: () => <div>change password page</div> }));
-vi.mock('./pages/HomePage.jsx', () => ({ default: () => <div>home page</div> }));
+vi.mock('./pages/HomePage.jsx', async () => {
+  const { useAuth } = await import('./App.jsx');
+  return { default: () => { const { logout } = useAuth(); return <button onClick={logout}>home page</button>; } };
+});
 
 import { api } from './api/index.js';
 import App from './App.jsx';
+import { createPlanWriter } from './lib/planSync.js';
+import * as planWriters from './lib/planWriterRegistry.js';
 
 const mount = () => act(async () => { render(<MemoryRouter><App /></MemoryRouter>); });
 const httpError = status => Object.assign(new Error(`HTTP ${status}`), { status });
@@ -49,5 +54,21 @@ describe('session check on load', () => {
     await act(async () => { fireEvent.click(screen.getByText('Try again')); });
     expect(screen.getByText('home page')).toBeTruthy();
     expect(screen.queryByText(/Can't reach the server/)).toBeNull();
+  });
+});
+
+describe('signing out', () => {
+  test("drops the player's plan writer so nothing queued is sent under the next session", async () => {
+    api.me.mockResolvedValue({ user: USER });
+    api.logout.mockResolvedValue({ ok: true });
+    const failing = createPlanWriter({ save: async () => { throw new Error('offline'); }, acknowledged: {} });
+    await failing.submit({ 1: ['Michigan'] });            // a failed draft is being held
+    planWriters.register(USER.id, 2027, failing);
+    expect(planWriters.failedWriterFor(USER.id, 2027)).toBe(failing);
+
+    await mount();
+    await act(async () => { fireEvent.click(screen.getByText('home page')); }); // the stub's sign-out
+    expect(api.logout).toHaveBeenCalled();
+    expect(planWriters.failedWriterFor(USER.id, 2027)).toBeNull();
   });
 });
