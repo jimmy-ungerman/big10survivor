@@ -24,7 +24,8 @@ export const api = {
   login: (username, password) => request('POST', '/auth/login', { username, password }),
   logout: () => request('POST', '/auth/logout'),
   register: (username, password, fullName) => request('POST', '/auth/register', { username, password, fullName }),
-  changePassword: (newPassword) => request('POST', '/auth/change-password', { newPassword }),
+  // currentPassword is only needed unless the account is on an admin-set temporary password.
+  changePassword: (newPassword, currentPassword) => request('POST', '/auth/change-password', { newPassword, currentPassword }),
   registrationStatus: () => request('GET', '/auth/registration-status'),
   getGames: () => request('GET', '/games'),
   getPicks: (week, season) => {

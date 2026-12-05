@@ -16,12 +16,38 @@ import { notFound, errorHandler } from './middleware/errors.js';
 
 const CORS_ORIGIN = process.env.CORS_ORIGIN || 'http://localhost:5174';
 
+function parseTrustProxy(value) {
+  if (value === undefined || value === '') return undefined;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return /^\d+$/.test(value) ? Number(value) : value;
+}
+
 // Builds the Express app without starting a listener, scheduling cron jobs, or
 // calling initDb(). Importing this module does open SQLite (the routers import
 // the database), so set DB_PATH before importing it in tests. `distPath` is the
 // built frontend.
 export function createApp({ distPath } = {}) {
   const app = express();
+
+  // Behind a reverse proxy, req.ip is the proxy's address unless told to trust
+  // it. TRUST_PROXY is Express's setting: a number of proxies in front of the app
+  // ("2"), "loopback", or a list of proxy addresses/subnets. Prefer one of those.
+  // "true" trusts the whole X-Forwarded-For chain, so it is only safe if every
+  // proxy in front strips or overwrites forwarded values supplied by the client;
+  // otherwise a client can choose the address it is limited as.
+  const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+  if (trustProxy !== undefined) app.set('trust proxy', trustProxy);
+
+  app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    res.set({
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+    });
+    next();
+  });
 
   app.use(cors({ origin: CORS_ORIGIN, credentials: true }));
   app.use(cookieParser());

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
+import { MIN_PASSWORD_LENGTH } from '../../shared/passwordPolicy.js';
 import { requireAdmin } from '../middleware/auth.js';
 import { query } from '../db/index.js';
 import { currentSeason, getCurrentWeek, seedSchedule, IncompleteScheduleError } from '../services/schedule.js';
@@ -189,7 +190,7 @@ router.post('/users/:id/reset-password', requireAdmin, async (req, res) => {
   const { tempPassword } = req.body ?? {};
 
   if (!isValidPassword(tempPassword)) {
-    return res.status(400).json({ error: 'Temporary password must be at least 4 characters' });
+    return res.status(400).json({ error: `Temporary password must be at least ${MIN_PASSWORD_LENGTH} characters` });
   }
 
   const { rows } = query('SELECT id, username FROM users WHERE id = $1', [id]);
@@ -199,7 +200,8 @@ router.post('/users/:id/reset-password', requireAdmin, async (req, res) => {
 
   const passwordHash = await bcrypt.hash(tempPassword, 10);
   query(
-    'UPDATE users SET password_hash = $1, must_change_password = 1 WHERE id = $2',
+    // Bumping token_version also ends any session the old password was used for.
+    'UPDATE users SET password_hash = $1, must_change_password = 1, token_version = token_version + 1 WHERE id = $2',
     [passwordHash, id]
   );
 

@@ -6,6 +6,7 @@ import WeekView from '../components/WeekView.jsx';
 import Leaderboard from '../components/Leaderboard.jsx';
 import PlanningSheet from '../components/PlanningSheet.jsx';
 import AdminPanel from '../components/AdminPanel.jsx';
+import ChangePasswordPanel from '../components/ChangePasswordPanel.jsx';
 
 const TABS = [
   { id: 'pick', label: 'Make Picks', inSeason: true },
@@ -18,6 +19,7 @@ const TABS = [
 export default function HomePage() {
   const { user, logout } = useAuth();
   const [selectedTab, setActiveTab] = useState('pick');
+  const [showPassword, setShowPassword] = useState(false);
 
   // Once a season ends only the final standings (and admin tools) are left.
   const tabs = TABS.filter(tab =>
@@ -46,6 +48,13 @@ export default function HomePage() {
           <div className="flex items-center gap-3">
             <span className="text-sm text-gray-400 hidden sm:block">{user?.username}</span>
             <button
+              onClick={() => setShowPassword(open => !open)}
+              aria-expanded={showPassword}
+              className="text-sm text-gray-400 hover:text-white transition-colors"
+            >
+              Password
+            </button>
+            <button
               onClick={logout}
               className="text-sm text-gray-400 hover:text-white transition-colors"
             >
@@ -71,6 +80,8 @@ export default function HomePage() {
           ))}
         </div>
       </header>
+
+      {showPassword && <ChangePasswordPanel onClose={() => setShowPassword(false)} />}
 
       <SeasonBanner />
 

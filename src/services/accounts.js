@@ -1,6 +1,6 @@
 import { query } from '../db/index.js';
+import { MIN_PASSWORD_LENGTH as MIN_PASSWORD } from '../../shared/passwordPolicy.js';
 
-const MIN_PASSWORD = 4;
 
 // Validates and normalises the fields for a new account. Every field must be a
 // string (a number or object in the JSON body used to crash with a 500), and

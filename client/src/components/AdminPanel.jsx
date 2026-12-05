@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../api/index.js';
 import { useAuth } from '../App.jsx';
+import { MIN_PASSWORD_LENGTH } from '../../../shared/passwordPolicy.js';
 import OpenSeasonForm from './OpenSeasonForm.jsx';
 
 function generateTempPassword() {
@@ -323,7 +324,7 @@ export default function AdminPanel() {
               onChange={e => setForm(f => ({ ...f, tempPassword: e.target.value }))}
               className="flex-1 bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 font-mono"
               placeholder="Temp password"
-              required minLength={4}
+              required minLength={MIN_PASSWORD_LENGTH}
             />
             <button
               type="button"
