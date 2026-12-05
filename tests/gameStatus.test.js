@@ -216,3 +216,32 @@ describe('voided pick notice', () => {
     assert.deepEqual(theirs.body.voided, []);
   });
 });
+
+describe('updateScores (with a fake ESPN)', () => {
+  beforeEach(resetWorld);
+  const fakeEspn = results => async () => results;
+  const gameRow = id => query('SELECT * FROM games WHERE id = $1', [id]).rows[0];
+  const espnId = id => gameRow(id).espn_id;
+
+  test('keeps a halftime score instead of reverting to scheduled', async () => {
+    const { updateScores } = await import('../src/jobs/scoreUpdater.js');
+    addUser(); addUser();
+    const g = addGame({ week: 1, home: 'Michigan', away: 'Purdue', startsIn: -HOUR });
+    await updateScores({ fetchScores: fakeEspn([{ espnId: espnId(g), status: 'in_progress', homeScore: 14, awayScore: 7 }]) });
+    assert.equal(gameRow(g).status, 'in_progress');
+    assert.equal(gameRow(g).home_score, 14);
+  });
+
+  test('a game ESPN reports cancelled voids its picks and the week moves on', async () => {
+    const { updateScores } = await import('../src/jobs/scoreUpdater.js');
+    const [user] = [addUser(), addUser()];
+    const dead = addGame({ week: 1, home: 'Michigan', away: 'Purdue' });
+    addGame({ week: 2, home: 'Ohio State', away: 'Rutgers', startsIn: 8 * 24 * HOUR });
+    addPick(user, dead);
+    await updateScores({ fetchScores: fakeEspn([{ espnId: espnId(dead), status: 'cancelled', homeScore: null, awayScore: null }]) });
+    assert.equal(gameRow(dead).status, 'cancelled');
+    assert.equal(pickCount(), 0);
+    assert.equal(hasVoidedPick(user, YEAR, 1), true);
+    assert.equal(getCurrentWeek(YEAR), 2);
+  });
+});

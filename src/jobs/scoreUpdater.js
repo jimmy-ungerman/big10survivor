@@ -6,7 +6,8 @@ import { currentSeason } from '../services/schedule.js';
 import { getChampion, reinstateChampion } from '../services/season.js';
 import { voidPicksOnCancelledGames } from '../services/cancelledGames.js';
 
-async function updateScores() {
+// `fetchScores` is injectable so tests can run this without calling ESPN.
+export async function updateScores({ fetchScores = fetchLiveScores } = {}) {
   try {
     // Get all games that are not yet complete, and poll ESPN for their
     // live scores. This is best-effort: skipped entirely once every game
@@ -23,7 +24,7 @@ async function updateScores() {
 
     if (activeGames.length > 0) {
       const espnIds = activeGames.map(g => g.espn_id);
-      const liveScores = await fetchLiveScores(espnIds, season);
+      const liveScores = await fetchScores(espnIds, season);
 
       for (const scoreData of liveScores) {
         query(
