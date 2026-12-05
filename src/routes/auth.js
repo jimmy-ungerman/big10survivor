@@ -4,9 +4,9 @@ import jwt from 'jsonwebtoken';
 import { query } from '../db/index.js';
 import { requireAuth } from '../middleware/auth.js';
 import { addEntry, getSeasonState, userPayload } from '../services/season.js';
+import { JWT_SECRET } from '../config.js';
 
 const router = Router();
-const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-me';
 
 const COOKIE_OPTS = {
   httpOnly: true,

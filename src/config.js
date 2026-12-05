@@ -11,3 +11,20 @@ export const ENTRY_FEE = Number(process.env.ENTRY_FEE) || 25;
 export const REGISTRATION_CLOSES_AT = new Date(
   process.env.REGISTRATION_CLOSES_AT || '2026-09-05T11:00:00-04:00'
 );
+
+// The dev fallback exists only so `npm run dev` works without a .env file.
+export const DEV_JWT_SECRET = 'dev-secret-change-me';
+
+// Production must supply its own secret: a missing or default one would let
+// anyone sign a token for any user, admin included.
+export function resolveJwtSecret(env = process.env) {
+  const secret = env.JWT_SECRET;
+  if (env.NODE_ENV === 'production' && (!secret || secret === DEV_JWT_SECRET)) {
+    throw new Error(
+      'JWT_SECRET must be set to a private value in production (e.g. `openssl rand -hex 32`).'
+    );
+  }
+  return secret || DEV_JWT_SECRET;
+}
+
+export const JWT_SECRET = resolveJwtSecret();

@@ -97,7 +97,8 @@ export async function startApp(mounts) {
   app.use(express.json());
   for (const [path, router] of Object.entries(mounts)) app.use(path, router);
   const server = await new Promise(resolve => { const s = app.listen(0, () => resolve(s)); });
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const port = server.address().port;
+  const base = `http://127.0.0.1:${port}`;
 
   const as = (userId, opts) => {
     const call = async (method, path, body) => {
@@ -118,5 +119,5 @@ export async function startApp(mounts) {
       del: path => call('DELETE', path),
     };
   };
-  return { as, anon: as(null), close: () => new Promise(r => server.close(r)) };
+  return { as, anon: as(null), port, close: () => new Promise(r => server.close(r)) };
 }
