@@ -71,4 +71,23 @@ describe('signing out', () => {
     expect(api.logout).toHaveBeenCalled();
     expect(planWriters.failedWriterFor(USER.id, 2027)).toBeNull();
   });
+
+  test('a failed sign-out keeps the writer, since the player is still signed in', async () => {
+    api.me.mockResolvedValue({ user: USER });
+    api.logout.mockRejectedValue(new TypeError('Failed to fetch'));
+    const failing = createPlanWriter({ save: async () => { throw new Error('offline'); }, acknowledged: {} });
+    await failing.submit({ 1: ['Michigan'] });
+    planWriters.register(USER.id, 2027, failing);
+
+    await mount();
+    // The sign-out rejects; React reports it as an unhandled rejection from the click handler.
+    const swallow = e => e.preventDefault?.();
+    process.on('unhandledRejection', swallow);
+    await act(async () => { fireEvent.click(screen.getByText('home page')); });
+    process.off('unhandledRejection', swallow);
+
+    expect(api.logout).toHaveBeenCalled();
+    expect(planWriters.failedWriterFor(USER.id, 2027)).toBe(failing); // still alive
+    expect(screen.getByText('home page')).toBeTruthy();               // still signed in
+  });
 });

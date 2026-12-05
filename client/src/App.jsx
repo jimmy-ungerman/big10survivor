@@ -60,8 +60,11 @@ export default function App() {
   };
 
   const logout = async () => {
-    disposePlanWriters(); // nothing queued may be sent under the next player's session
     await api.logout();
+    // Only once the sign-out succeeded: if it failed the player is still signed
+    // in and their edits must keep saving. (A save that races out after the
+    // cookie changes is refused by the server's user check.)
+    disposePlanWriters();
     setUser(null);
     navigate('/login');
   };
