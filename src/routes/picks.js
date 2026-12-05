@@ -50,8 +50,21 @@ router.get('/', requireAuth, (req, res) => {
     picked_team_abbr: p.picked_team === 'home' ? p.home_abbr : p.away_abbr,
   }));
 
+  // The viewer's own picks that were removed because their game was cancelled.
+  const { rows: voidedRows } = query(
+    `SELECT v.game_id, v.picked_team, g.home_team, g.away_team
+     FROM voided_picks v JOIN games g ON g.id = v.game_id
+     WHERE v.user_id = $1 AND v.week_number = $2 AND v.season = $3`,
+    [req.user.userId, week, season]
+  );
+  const voided = voidedRows.map(v => {
+    const raw = v.picked_team === 'home' ? v.home_team : v.away_team;
+    return { game_id: v.game_id, picked_team_name: normalizeBigTenName(raw) || raw };
+  });
+
   res.json({
     picks: enriched,
+    voided,
     hiddenCount: picks.length - visible.length,
     week: Number(week),
     season: Number(season),

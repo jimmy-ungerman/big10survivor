@@ -3,6 +3,7 @@ import { query } from '../db/index.js';
 import { REGULAR_SEASON_WEEKS } from '../config.js';
 import { getFullSchedule } from './espn.js';
 import { currentSeason } from './season.js';
+import { OPEN_GAME_SQL } from './gameStatus.js';
 
 export { currentSeason };
 
@@ -76,12 +77,13 @@ export async function seedSchedule(season = currentSeason()) {
 }
 
 // Derive the active week straight from the DB — no ESPN round-trips. The current
-// week is the earliest week that still has an unfinished game; once every game in
-// the season is complete we fall back to the last week on record.
+// week is the earliest week that still has an open game (postponed and cancelled
+// games don't hold a week open); once nothing is open we fall back to the last
+// week on record.
 export function getCurrentWeek(season) {
   const { rows: active } = query(
     `SELECT MIN(week_number) AS wk FROM games
-     WHERE season = $1 AND status != 'complete'`,
+     WHERE season = $1 AND ${OPEN_GAME_SQL}`,
     [season]
   );
   if (active[0]?.wk != null) return active[0].wk;

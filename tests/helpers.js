@@ -37,7 +37,7 @@ const displayName = name => DISPLAY[name] || name;
 
 // Empties every table and leaves exactly one open season (YEAR).
 export function resetWorld() {
-  for (const t of ['picks', 'planned_picks', 'split_votes', 'season_entries', 'games', 'users']) {
+  for (const t of ['voided_picks', 'picks', 'planned_picks', 'split_votes', 'season_entries', 'games', 'users']) {
     query(`DELETE FROM ${t}`);
   }
   query('DELETE FROM seasons');

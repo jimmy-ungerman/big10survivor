@@ -68,6 +68,19 @@ CREATE TABLE IF NOT EXISTS picks (
   UNIQUE(user_id, game_id)
 );
 
+-- Picks removed because their game was cancelled (see services/cancelledGames.js).
+-- Kept so the player isn't eliminated for missing that week and can be told why.
+CREATE TABLE IF NOT EXISTS voided_picks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  game_id INTEGER NOT NULL REFERENCES games(id),
+  season INTEGER NOT NULL,
+  week_number INTEGER NOT NULL,
+  picked_team TEXT NOT NULL CHECK(picked_team IN ('home', 'away')),
+  voided_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(user_id, game_id)
+);
+
 -- One row per season the pool has run. The newest year is the current season;
 -- an admin adds the next one when sign-ups should open.
 CREATE TABLE IF NOT EXISTS seasons (

@@ -14,6 +14,8 @@ function formatKickoff(dateStr) {
 function getStatusLabel(status) {
   if (status === 'in_progress') return { label: 'LIVE', className: 'text-green-400 bg-green-900/30 border-green-700' };
   if (status === 'complete') return { label: 'FINAL', className: 'text-gray-400 bg-gray-800 border-gray-700' };
+  if (status === 'postponed') return { label: 'POSTPONED', className: 'text-amber-400 bg-amber-900/30 border-amber-700' };
+  if (status === 'cancelled') return { label: 'CANCELLED', className: 'text-red-400 bg-red-900/30 border-red-800' };
   return null;
 }
 
@@ -78,6 +80,7 @@ export default function WeekPicker() {
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [doublePlan, setDoublePlan] = useState(null);
+  const [voided, setVoided] = useState([]);
   const [showRemainingTeams, setShowRemainingTeams] = useState(false);
   const [splitData, setSplitData] = useState(null);
   const [votingInProgress, setVotingInProgress] = useState(false);
@@ -99,6 +102,7 @@ export default function WeekPicker() {
       const picks = picksData.picks || [];
       const myWeekPicks = picks.filter(p => p.user_id === user.id);
       setMyPicks(myWeekPicks);
+      setVoided(picksData.voided || []);
 
       if (splitResult) setSplitData(splitResult);
 
@@ -205,6 +209,13 @@ export default function WeekPicker() {
           </div>
         </div>
       </div>
+
+      {canPlay && voided.length > 0 && (
+        <div className="bg-amber-950/50 border border-amber-700 rounded-xl p-4 text-amber-300 text-sm">
+          {voided.map(v => v.picked_team_name).join(' and ')} {voided.length > 1 ? 'were' : 'was'} removed from your picks because the game was cancelled.
+          {myPicks.length === 0 && ' You can pick again if another game is still open.'}
+        </div>
+      )}
 
       {/* Pick status banner — red until at least one pick is locked in for the week */}
       {canPlay && (
@@ -367,7 +378,8 @@ export default function WeekPicker() {
         {games.map(game => {
           const myPick = myPicksByGameId[game.id];
           const kickoff = new Date(game.commence_time);
-          const isLocked = new Date() >= kickoff;
+          const isDead = game.status === 'postponed' || game.status === 'cancelled';
+          const isLocked = isDead || new Date() >= kickoff;
           const isComplete = game.status === 'complete';
           const isInProgress = game.status === 'in_progress';
           const statusInfo = getStatusLabel(game.status);

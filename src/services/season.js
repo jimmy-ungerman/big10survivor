@@ -1,5 +1,6 @@
 import { query } from '../db/index.js';
 import { REGULAR_SEASON_WEEKS } from '../config.js';
+import { hasVoidedPick } from './cancelledGames.js';
 
 // The current season is the newest row in `seasons`, which only changes when an
 // admin opens the next one — never just because the calendar year rolled over.
@@ -40,7 +41,9 @@ export function getChampion(year, now = new Date()) {
     'SELECT week_number, result FROM picks WHERE user_id = $1 AND season = $2 AND week_number <= $3',
     [leader.user_id, year, week]
   );
-  const survived = picks.some(p => p.week_number === week) && picks.every(p => p.result === 'win');
+  // A week whose only pick was voided (cancelled game) still counts as played.
+  const playedWeek = picks.some(p => p.week_number === week) || hasVoidedPick(leader.user_id, year, week);
+  const survived = playedWeek && picks.every(p => p.result === 'win');
   return survived ? leader.user_id : null;
 }
 
@@ -71,7 +74,7 @@ export function isSeasonOver(year, now = new Date()) {
   ).rows[0];
   if (entries.total > 0 && entries.alive === 0) return true;
   const { rows } = query(
-    `SELECT COUNT(DISTINCT week_number) AS weeks, SUM(status != 'complete') AS unfinished
+    `SELECT COUNT(DISTINCT week_number) AS weeks, SUM(status NOT IN ('complete', 'cancelled')) AS unfinished
      FROM games WHERE season = $1`,
     [year]
   );
