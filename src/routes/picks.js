@@ -3,6 +3,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { query } from '../db/index.js';
 import { normalizeBigTenName, BIG_TEN_TEAMS } from '../services/espn.js';
 import { currentSeason, getCurrentWeek } from '../services/schedule.js';
+import { doublePickPlan, pickCountsByWeek } from '../services/doublePickPlan.js';
 import { submitPick, PickError } from '../services/pickSubmission.js';
 import { isPickVisible } from '../services/pickVisibility.js';
 
@@ -161,6 +162,10 @@ router.get('/my-teams', requireAuth, (req, res) => {
     remainingTeams,
     teamsUsed: usedNormalized.length,
     teamsRemaining: remainingTeams.length,
+    doublePlan: doublePickPlan({
+      week: getCurrentWeek(Number(season)),
+      picksByWeek: pickCountsByWeek(userId, season),
+    }),
   });
 });
 
