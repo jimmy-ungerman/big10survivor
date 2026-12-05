@@ -39,6 +39,10 @@ function upsertGame(event, week, season) {
   );
 }
 
+// The schedule could not be (fully) loaded from ESPN. Its message names only
+// weeks and seasons, so it is safe to show an admin; other errors may not be.
+export class IncompleteScheduleError extends Error {}
+
 // Seeds already running, by season (and strictness). A second caller (a request,
 // the daily cron, an admin refresh) joins the run in progress instead of hitting
 // ESPN again.
@@ -62,9 +66,14 @@ export function seedSchedule(season = currentSeason(), { fetchSchedule = getFull
 async function runSeed(season, fetchSchedule, strict) {
   const { schedule, failedWeeks = [] } = await fetchSchedule(season, REGULAR_SEASON_WEEKS);
 
+  // Every week failed: ESPN was unreachable, which is not the same as a season
+  // with no games. Fail loudly so a refresh doesn't report success.
+  if (failedWeeks.length >= REGULAR_SEASON_WEEKS) {
+    throw new IncompleteScheduleError(`ESPN could not be reached for the ${season} schedule`);
+  }
   if (failedWeeks.length > 0) {
     const message = `ESPN failed to load week${failedWeeks.length > 1 ? 's' : ''} ${failedWeeks.join(', ')} of the ${season} schedule`;
-    if (strict) throw new Error(message);
+    if (strict) throw new IncompleteScheduleError(message);
     console.warn(`Schedule seeder: ${message}; keeping the weeks that loaded.`);
   }
 
@@ -104,6 +113,10 @@ export function getCurrentWeek(season) {
   return last[0]?.wk ?? 1;
 }
 
+// Resolves when no seed is running (used on shutdown, so a seed that is waiting
+// on ESPN is allowed to finish writing before the database is closed).
+export const seedIdle = () => Promise.allSettled([...inFlight.values()]);
+
 export function startScheduleSeeder() {
   // Seed once on boot (non-blocking) so a fresh deploy mid-week has data.
   seedSchedule().catch(err => console.error('Startup schedule seed failed:', err));
@@ -114,5 +127,5 @@ export function startScheduleSeeder() {
     seedSchedule().catch(err => console.error('Scheduled schedule seed failed:', err));
   });
   console.log('Schedule seeder started (daily at 09:00 UTC)');
-  return task;
+  return { stop: () => task.stop(), idle: seedIdle };
 }

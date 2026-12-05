@@ -70,7 +70,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // A network error, a 429 or a 5xx may pass on a second try; a 404 will not.
 const isRetryable = err => !err.response || err.response.status >= 500 || err.response.status === 429;
 
-// Returns { events, ok }. `ok: false` means ESPN could not be read, which is not
+// Returns { events, ok, status }. `ok: false` means ESPN could not be read, which is not
 // the same as a week with no games, so callers can tell the difference. Tries
 // twice for transient errors and always logs why it gave up.
 // `http` and `retryDelayMs` are injectable for tests.
@@ -80,7 +80,10 @@ export async function fetchWeek(year, week, { http = (url, opts) => axios.get(ur
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const { data } = await http(url, { timeout: 10000 });
-      return { events: data.events || [], ok: true };
+      // A 200 that isn't a scoreboard (an error object, an HTML page) must not
+      // pass as "a week with no games". ESPN sends `events: []` for empty weeks.
+      if (!Array.isArray(data?.events)) throw new Error('Invalid ESPN scoreboard response: expected an events array');
+      return { events: data.events, ok: true };
     } catch (err) {
       lastError = err;
       if (attempt === 1 && isRetryable(err)) await sleep(retryDelayMs);
@@ -88,7 +91,7 @@ export async function fetchWeek(year, week, { http = (url, opts) => axios.get(ur
     }
   }
   console.warn(`ESPN: could not load ${year} week ${week}: ${lastError?.message ?? lastError}`);
-  return { events: [], ok: false };
+  return { events: [], ok: false, status: lastError?.response?.status };
 }
 
 export async function getFullSchedule(year, maxWeek = REGULAR_SEASON_WEEKS, fetchOptions) {
@@ -118,9 +121,13 @@ export async function fetchLiveScores(espnIds, year, fetchOptions) {
   const results = [];
   // Walk the season's weeks until all of the IDs are found
   for (let week = 1; week <= 15; week++) {
-    const { events, ok } = await fetchWeek(year, week, fetchOptions);
-    // ESPN is unreachable: stop rather than wait out 15 more timeouts, and try again next tick.
-    if (!ok) break;
+    const { events, ok, status } = await fetchWeek(year, week, fetchOptions);
+    if (!ok) {
+      // One week's URL missing doesn't mean the rest are: keep going.
+      if (status === 404) continue;
+      // ESPN is unreachable: stop rather than wait out 15 more timeouts, and try again next tick.
+      break;
+    }
     for (const event of events) {
       if (espnIds.includes(event.id)) {
         const parsed = parseEvents([event]);

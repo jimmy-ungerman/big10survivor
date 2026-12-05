@@ -1,3 +1,5 @@
+import { STATUS_CODES } from 'node:http';
+
 // Unknown /api paths get JSON, not the SPA shell or Express's HTML page.
 export function notFound(req, res) {
   res.status(404).json({ error: 'Not found' });
@@ -13,6 +15,12 @@ export function errorHandler(err, req, res, next) {
   if (status >= 500) console.error(`${req.method} ${req.originalUrl}:`, err);
 
   let message = 'Internal server error';
-  if (status < 500) message = err.type === 'entity.parse.failed' ? 'Invalid JSON in request body' : err.message || 'Bad request';
+  if (status < 500) {
+    if (err.type === 'entity.parse.failed') message = 'Invalid JSON in request body';
+    // expose: false marks a message that must stay private (e.g. a filesystem path
+    // in a sendFile ENOENT): send the standard reason phrase instead.
+    else if (err.expose === false) message = STATUS_CODES[status] || 'Bad request';
+    else message = err.message || 'Bad request';
+  }
   res.status(status).json({ error: message });
 }

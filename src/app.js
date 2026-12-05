@@ -16,8 +16,10 @@ import { notFound, errorHandler } from './middleware/errors.js';
 
 const CORS_ORIGIN = process.env.CORS_ORIGIN || 'http://localhost:5174';
 
-// Builds the Express app without starting anything (no listener, no cron jobs,
-// no database setup), so it can be tested. `distPath` is the built frontend.
+// Builds the Express app without starting a listener, scheduling cron jobs, or
+// calling initDb(). Importing this module does open SQLite (the routers import
+// the database), so set DB_PATH before importing it in tests. `distPath` is the
+// built frontend.
 export function createApp({ distPath } = {}) {
   const app = express();
 

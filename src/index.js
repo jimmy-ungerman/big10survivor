@@ -21,7 +21,9 @@ const seeder = startScheduleSeeder();
 const scores = startScoreUpdater();
 const picker = startAutoPicker();
 
-const server = app.listen(PORT, () => {
+const server = app.listen(PORT);
+// 'listening' (not the listen callback, which Express 5 also calls with a bind error).
+server.once('listening', () => {
   console.log(`Big 10 Survivor server running on port ${PORT}`);
 });
 
@@ -32,7 +34,8 @@ const shutdown = createShutdown({
     seeder.stop();
     picker.stop();
     scores.stop();
-    await scores.idle(); // let a score update that is mid-flight finish its writes
+    // Let a score update or a schedule seed that is mid-flight finish its writes.
+    await Promise.all([scores.idle(), seeder.idle()]);
   },
 });
 

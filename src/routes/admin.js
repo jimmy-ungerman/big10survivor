@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { requireAdmin } from '../middleware/auth.js';
 import { query } from '../db/index.js';
-import { currentSeason, getCurrentWeek, seedSchedule } from '../services/schedule.js';
+import { currentSeason, getCurrentWeek, seedSchedule, IncompleteScheduleError } from '../services/schedule.js';
 import { addEntry, getEntry, getSeasonState, lastEntryTime } from '../services/season.js';
 import { parseNewAccount, isValidPassword, findUserByUsername, createUser } from '../services/accounts.js';
 
@@ -83,7 +83,9 @@ router.post('/seasons', requireAdmin, async (req, res) => {
     await seed(year, { strict: true });
   } catch (err) {
     console.error('Open season schedule seed failed:', err);
-    return res.status(502).json({ error: `Could not load the ${year} schedule: ${err.message}` });
+    // Say which weeks failed when that's what happened; never echo other errors (e.g. SQLite's).
+    const detail = err instanceof IncompleteScheduleError ? `: ${err.message}` : '';
+    return res.status(502).json({ error: `Could not load the ${year} schedule${detail}` });
   }
 
   const firstKickoff = query(
