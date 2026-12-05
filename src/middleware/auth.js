@@ -1,6 +1,5 @@
 import jwt from 'jsonwebtoken';
-
-const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-me';
+import { JWT_SECRET } from '../config.js';
 
 export function requireAuth(req, res, next) {
   const token = req.cookies?.token;

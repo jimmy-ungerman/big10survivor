@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { query } from '../db/index.js';
+import { requireAdmin } from '../middleware/auth.js';
 import { isBigTenTeam, normalizeBigTenName } from '../services/espn.js';
 import { currentSeason, seasonIsSeeded, seedSchedule, getCurrentWeek } from '../services/schedule.js';
 
@@ -94,7 +95,8 @@ router.get('/schedule', async (req, res) => {
 });
 
 // Force a re-seed from ESPN (refreshes rankings, kickoff times, scores).
-router.post('/refresh', async (req, res) => {
+// Admin only: each call makes a dozen outbound ESPN requests.
+router.post('/refresh', requireAdmin, async (req, res) => {
   try {
     const count = await seedSchedule(currentSeason());
     res.json({ ok: true, upserted: count });
