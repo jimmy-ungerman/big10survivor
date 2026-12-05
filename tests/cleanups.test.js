@@ -24,8 +24,10 @@ describe('leaderboard order', () => {
   test('active players first, by weeks survived, then by name', async () => {
     const [alive1, alive2, alive3] = [addUser(), addUser(), addUser()];
     setup([[alive1, [1, 2]], [alive2, [1, 2, 3]], [alive3, [1, 2]]]);
+    // alive3 signed up last but sorts first by name, so only a real name tiebreak puts it ahead of alive1.
+    query("UPDATE users SET username = 'aardvark' WHERE id = $1", [alive3]);
     const res = await app.as(alive1).get('/lb');
-    assert.deepEqual(names(res), ['user2', 'user1', 'user3']); // 3 wins first; the 2-win tie falls back to name
+    assert.deepEqual(names(res), ['user2', 'aardvark', 'user1']); // 3 wins first; the 2-win tie falls back to name
   });
 
   test('eliminated players are ordered by how long they lasted, not just by wins', async () => {
