@@ -142,20 +142,28 @@ router.post('/logout', (req, res) => {
   res.json({ ok: true });
 });
 
+// 401 means "not signed in" (no token, a bad token, or an account that no longer
+// exists, in which case the stale cookie is cleared). Anything else that goes
+// wrong, such as a database error, is a genuine server error and must not be
+// reported as signed out.
 router.get('/me', (req, res) => {
   const token = req.cookies?.token;
   if (!token) return res.status(401).json({ error: 'Not authenticated' });
 
+  let payload;
   try {
-    const payload = jwt.verify(token, JWT_SECRET);
-    const { rows } = query('SELECT * FROM users WHERE id = $1', [payload.userId]);
-    const user = rows[0];
-    if (!user) return res.status(404).json({ error: 'User not found' });
-
-    res.json({ user: userPayload(user) });
+    payload = jwt.verify(token, JWT_SECRET);
   } catch {
     return res.status(401).json({ error: 'Invalid token' });
   }
+
+  const user = query('SELECT * FROM users WHERE id = $1', [payload.userId]).rows[0];
+  if (!user) {
+    res.clearCookie('token');
+    return res.status(401).json({ error: 'User not found' });
+  }
+
+  res.json({ user: userPayload(user) });
 });
 
 export default router;

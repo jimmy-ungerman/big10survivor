@@ -1,69 +1,160 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { sanitizePlan, serializePlan, resolveInitialPlan, needsSave } from '../client/src/lib/planSync.js';
-import { loadView, isSignedOutError } from '../client/src/lib/pollState.js';
+import { sanitizePlan, serializePlan, isPlanResponse, createPlanWriter } from '../client/src/lib/planSync.js';
+import { initialPoll, pollSucceeded, pollFailed, loadView, isSignedOutError } from '../client/src/lib/pollState.js';
 
-const plan = (o) => o;
-
-describe('sanitizePlan / serializePlan', () => {
+describe('sanitizePlan / serializePlan / isPlanResponse', () => {
   test('drops malformed entries', () => {
     assert.deepEqual(sanitizePlan({ 1: ['Ohio State', '', 5], 2: 'nope', 3: [] }), { 1: ['Ohio State'] });
     for (const junk of [null, undefined, 'x', 42, [], [['a']]]) assert.deepEqual(sanitizePlan(junk), {});
   });
-  test('equal plans serialize equally regardless of key order', () => {
+  test('equal plans serialize equally regardless of key order; empty weeks do not count', () => {
     assert.equal(serializePlan({ 2: ['A'], 1: ['B'] }), serializePlan({ 1: ['B'], 2: ['A'] }));
     assert.notEqual(serializePlan({ 1: ['A'] }), serializePlan({ 1: ['B'] }));
-  });
-  test('empty weeks do not count as a difference', () => {
     assert.equal(serializePlan({ 1: [] }), serializePlan({}));
   });
-});
-
-describe('resolveInitialPlan', () => {
-  test('uses the server plan and treats it as already synced', () => {
-    const server = plan({ 1: ['Michigan'] });
-    const r = resolveInitialPlan({ serverPlan: server, serverOk: true, localPlan: { 9: ['Iowa'] } });
-    assert.deepEqual(r.planData, server);
-    assert.deepEqual(r.syncedPlan, server);
-    assert.equal(r.syncEnabled, true);
-    assert.equal(needsSave(r), false); // loading must not trigger an upload
-  });
-
-  test('an empty server plan adopts the local one and uploads it', () => {
-    const r = resolveInitialPlan({ serverPlan: {}, serverOk: true, localPlan: { 2: ['Iowa'] } });
-    assert.deepEqual(r.planData, { 2: ['Iowa'] });
-    assert.equal(needsSave(r), true);
-  });
-
-  test('nothing anywhere stays empty and uploads nothing', () => {
-    const r = resolveInitialPlan({ serverPlan: {}, serverOk: true, localPlan: {} });
-    assert.deepEqual(r.planData, {});
-    assert.equal(needsSave(r), false);
-  });
-
-  test('if the server could not be read, never upload — even after edits', () => {
-    const r = resolveInitialPlan({ serverPlan: undefined, serverOk: false, localPlan: { 1: ['Michigan'] } });
-    assert.deepEqual(r.planData, { 1: ['Michigan'] }); // still usable from this device
-    assert.equal(r.syncEnabled, false);
-    assert.equal(needsSave({ ...r, planData: { 1: ['Michigan'], 2: ['Iowa'] } }), false);
-  });
-
-  test('a corrupt local value is ignored', () => {
-    const r = resolveInitialPlan({ serverPlan: {}, serverOk: true, localPlan: 'garbage' });
-    assert.deepEqual(r.planData, {});
+  test('only a real plan object counts as a plan response', () => {
+    assert.equal(isPlanResponse({}), true);
+    assert.equal(isPlanResponse({ 1: ['Iowa'] }), true);
+    for (const bad of [undefined, null, [], 'x', 3]) assert.equal(isPlanResponse(bad), false, String(bad));
   });
 });
 
-describe('needsSave', () => {
-  const synced = { 1: ['Michigan'] };
-  test('an edit is uploaded', () => {
-    assert.equal(needsSave({ planData: { 1: ['Michigan'], 2: ['Iowa'] }, syncedPlan: synced, syncEnabled: true }), true);
+// A save you control: resolves or rejects when you say so.
+function deferredSave() {
+  const calls = [];
+  const save = plan => new Promise((resolve, reject) => calls.push({ plan, resolve, reject }));
+  return { save, calls };
+}
+const tick = () => new Promise(r => setImmediate(r));
+
+describe('createPlanWriter', () => {
+  test('sends an edit, and nothing when the plan already matches the server', async () => {
+    const { save, calls } = deferredSave();
+    const w = createPlanWriter({ save, acknowledged: { 1: ['Iowa'] } });
+    w.submit({ 1: ['Iowa'] });
+    await tick();
+    assert.equal(calls.length, 0);
+    w.submit({ 1: ['Iowa'], 2: ['Purdue'] });
+    await tick();
+    assert.equal(calls.length, 1);
+    calls[0].resolve();
+    await w.idle();
+    assert.equal(calls.length, 1);
   });
-  test('removing the last team is a change worth uploading', () => {
-    assert.equal(needsSave({ planData: {}, syncedPlan: synced, syncEnabled: true }), true);
+
+  test('add then remove a team while the first save is pending still ends at the removal', async () => {
+    const { save, calls } = deferredSave();
+    const w = createPlanWriter({ save, acknowledged: {} });
+    w.submit({ 1: ['Michigan'] });            // B
+    await tick();
+    w.submit({});                             // back to A while B is in flight
+    await tick();
+    assert.equal(calls.length, 1, 'only one request in flight at a time');
+    calls[0].resolve();
+    await tick();
+    assert.equal(calls.length, 2, 'the revert is sent after B is acknowledged');
+    assert.deepEqual(calls[1].plan, {});
+    calls[1].resolve();
+    await w.idle();
   });
-  test('an identical plan is not re-uploaded', () => {
-    assert.equal(needsSave({ planData: { 1: ['Michigan'] }, syncedPlan: synced, syncEnabled: true }), false);
+
+  test('saves never overlap and arrive in order, collapsing to the latest', async () => {
+    const { save, calls } = deferredSave();
+    const w = createPlanWriter({ save, acknowledged: {} });
+    w.submit({ 1: ['A'] });
+    await tick();
+    w.submit({ 1: ['A', 'B'] });
+    w.submit({ 1: ['A', 'B'], 2: ['C'] });
+    await tick();
+    assert.equal(calls.length, 1);
+    calls[0].resolve();
+    await tick();
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].plan, { 1: ['A', 'B'], 2: ['C'] }); // the middle edit is skipped, not replayed late
+    calls[1].resolve();
+    await w.idle();
+  });
+
+  test('a failed save reports it, keeps the draft, and retry sends the latest plan', async () => {
+    const { save, calls } = deferredSave();
+    const statuses = [];
+    const w = createPlanWriter({ save, acknowledged: {}, onStatus: s => statuses.push(s) });
+    w.submit({ 1: ['Iowa'] });
+    await tick();
+    calls[0].reject(new Error('offline'));
+    await w.idle();
+    assert.equal(statuses.at(-1), 'failed');
+    w.retry();
+    await tick();
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].plan, { 1: ['Iowa'] });
+    calls[1].resolve();
+    await w.idle();
+    assert.equal(statuses.at(-1), 'idle');
+  });
+
+  test('the next edit after a failure tries again on its own', async () => {
+    const { save, calls } = deferredSave();
+    const w = createPlanWriter({ save, acknowledged: {} });
+    w.submit({ 1: ['Iowa'] });
+    await tick();
+    calls[0].reject(new Error('offline'));
+    await w.idle();
+    w.submit({ 1: ['Iowa'], 2: ['Purdue'] });
+    await tick();
+    assert.equal(calls.length, 2);
+    calls[1].resolve();
+    await w.idle();
+  });
+
+  test('rebase accepts a cleaned-up plan as the baseline without uploading it', async () => {
+    const { save, calls } = deferredSave();
+    const w = createPlanWriter({ save, acknowledged: { 1: ['Michigan'] } });
+    w.rebase({ 1: ['Michigan'] }, {});        // the game locked, so the pick is hidden
+    w.submit({});                             // the effect that follows the state change
+    await tick();
+    assert.equal(calls.length, 0);
+    w.submit({ 3: ['Iowa'] });                // a real edit later uploads the full, cleaned plan
+    await tick();
+    assert.deepEqual(calls[0].plan, { 3: ['Iowa'] });
+    calls[0].resolve();
+    await w.idle();
+  });
+
+  test('rebase does nothing while the user has unsaved edits', async () => {
+    const { save, calls } = deferredSave();
+    const w = createPlanWriter({ save, acknowledged: { 1: ['Michigan'] } });
+    w.rebase({ 1: ['Michigan'], 2: ['Iowa'] }, { 2: ['Iowa'] }); // prev != acknowledged: it was an edit
+    w.submit({ 2: ['Iowa'] });
+    await tick();
+    assert.equal(calls.length, 1);
+    calls[0].resolve();
+    await w.idle();
+  });
+
+  test('idle resolves immediately when nothing is queued', async () => {
+    const w = createPlanWriter({ save: async () => {}, acknowledged: {} });
+    await w.idle();
+  });
+});
+
+describe('poll state', () => {
+  test('success -> failed refresh -> success clears the error and keeps data throughout', () => {
+    let s = initialPoll;
+    assert.equal(loadView({ error: s.error, hasData: s.loaded }), 'none');
+    s = pollSucceeded();
+    s = pollFailed(s, 'Failed to load');
+    assert.equal(loadView({ error: s.error, hasData: s.loaded }), 'stale'); // earlier data stays visible
+    s = pollSucceeded();
+    assert.equal(s.error, '');
+    assert.equal(loadView({ error: s.error, hasData: s.loaded }), 'none');
+  });
+  test('a failure before anything loaded blocks, and recovery unblocks', () => {
+    let s = pollFailed(initialPoll, 'Failed to load');
+    assert.equal(loadView({ error: s.error, hasData: s.loaded }), 'blocking');
+    s = pollSucceeded();
+    assert.equal(loadView({ error: s.error, hasData: s.loaded }), 'none');
   });
 });
 

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../api/index.js';
 import { useAuth } from '../App.jsx';
-import { loadView } from '../lib/pollState.js';
+import { initialPoll, pollSucceeded, pollFailed, loadView } from '../lib/pollState.js';
 
 function ResultBadge({ result, gameStatus }) {
   if (result === 'win') return (
@@ -25,8 +25,7 @@ export default function WeekView() {
   const [season, setSeason] = useState(null);
   const [hiddenCount, setHiddenCount] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [loaded, setLoaded] = useState(false);
+  const [poll, setPoll] = useState(initialPoll);
 
   useEffect(() => {
     const load = async () => {
@@ -35,11 +34,10 @@ export default function WeekView() {
         setPicks(data.picks || []);
         setWeek(data.week);
         setSeason(data.season);
-        setError('');
-        setLoaded(true);
+        setPoll(pollSucceeded());
         setHiddenCount(data.hiddenCount || 0);
       } catch (err) {
-        setError('Failed to load picks');
+        setPoll(prev => pollFailed(prev, 'Failed to load picks'));
       } finally {
         setLoading(false);
       }
@@ -59,13 +57,13 @@ export default function WeekView() {
     );
   }
 
-  if (loadView({ error, hasData: loaded }) === 'blocking') {
+  if (loadView({ error: poll.error, hasData: poll.loaded }) === 'blocking') {
     return (
-      <div className="text-center py-12 text-red-400">{error}</div>
+      <div className="text-center py-12 text-red-400">{poll.error}</div>
     );
   }
 
-  const staleNote = loadView({ error, hasData: loaded }) === 'stale' && (
+  const staleNote = loadView({ error: poll.error, hasData: poll.loaded }) === 'stale' && (
     <div className="text-xs text-amber-400 bg-amber-950/30 border border-amber-800 rounded px-3 py-1.5 text-center">
       Couldn't refresh — showing what was loaded earlier.
     </div>

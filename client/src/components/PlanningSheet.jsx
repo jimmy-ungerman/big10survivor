@@ -1,7 +1,10 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { api } from '../api/index.js';
 import { BIG_TEN_TEAMS, normalizeBigTenName } from '../../../shared/bigTenTeams.js';
-import { resolveInitialPlan, needsSave } from '../lib/planSync.js';
+import { sanitizePlan, isPlanResponse, createPlanWriter } from '../lib/planSync.js';
+
+// The most recent writer, so a remounted tab can wait for a save left in flight.
+let lastWriter = null;
 
 const TEAM_ABBR = {
   'Illinois': 'ILL', 'Indiana': 'IND', 'Iowa': 'IOWA', 'Maryland': 'MD',
@@ -18,44 +21,50 @@ export default function PlanningSheet() {
   const [actualPicks, setActualPicks] = useState([]);
   const [planData, setPlanData] = useState({});
   const [planLoaded, setPlanLoaded] = useState(false);
-  const [syncOffline, setSyncOffline] = useState(false);
 
-  // What the server is known to hold, and whether edits may be uploaded (see
-  // lib/planSync.js). A ref: it never drives rendering, only the save effect.
-  const syncRef = useRef({ syncedPlan: null, syncEnabled: false });
+  const writerRef = useRef(null);
+  const [syncStatus, setSyncStatus] = useState('idle');
 
   useEffect(() => {
     async function load() {
       try {
         setLoading(true);
+
+        // If the user left this tab mid-save, wait for it so we don't read a
+        // plan that is about to be replaced.
+        await lastWriter?.idle();
+
         const schedResult = await api.getSchedule();
         const picksResult = await api.getMySeasonPicks(schedResult.season);
 
-        // The server copy is authoritative — the auto-picker cron reads planned
-        // picks from there, not from localStorage. localStorage is only a
-        // fallback, and a one-time source for plans made before server sync.
-        let serverPlan;
-        let serverOk = true;
-        try {
-          serverPlan = (await api.getPlan(schedResult.season)).planData;
-        } catch {
-          serverOk = false;
+        // The server copy is the only source of truth (the auto-picker reads
+        // it). If we can't read it, say so rather than show an empty plan that
+        // a later edit would upload over the real one.
+        const planResult = await api.getPlan(schedResult.season);
+        if (!isPlanResponse(planResult?.planData)) {
+          throw new Error('Could not load your saved plan. Reload to try again.');
         }
 
-        let localPlan = {};
+        // Older builds mirrored the plan in localStorage. It was never keyed by
+        // account, so it is no longer read; clear whatever is left behind.
         try {
-          localPlan = JSON.parse(localStorage.getItem(`big10survivor-plan-${schedResult.season}`) || 'null');
+          Object.keys(localStorage)
+            .filter(k => k.startsWith('big10survivor-plan-'))
+            .forEach(k => localStorage.removeItem(k));
         } catch {}
 
-        const initial = resolveInitialPlan({ serverPlan, serverOk, localPlan });
-        syncRef.current = { syncedPlan: initial.syncedPlan, syncEnabled: initial.syncEnabled };
+        const initial = sanitizePlan(planResult.planData);
+        const season = schedResult.season;
+        writerRef.current = lastWriter = createPlanWriter({
+          save: plan => api.savePlan(season, plan),
+          acknowledged: initial,
+          onStatus: setSyncStatus,
+        });
 
-        // Set together (after the plan is resolved) so the save effect below can
-        // never run against a sheet whose plan hasn't loaded yet.
+        // Set together so the save effect never runs against an unloaded plan.
         setScheduleData(schedResult);
         setActualPicks(picksResult.picks || []);
-        setPlanData(initial.planData);
-        setSyncOffline(!serverOk);
+        setPlanData(initial);
         setPlanLoaded(true);
       } catch (err) {
         setError(err.message);
@@ -66,20 +75,12 @@ export default function PlanningSheet() {
     load();
   }, []);
 
+  // Hands every plan change to the writer, which uploads only real differences
+  // from what the server holds, one request at a time.
   useEffect(() => {
-    if (!planLoaded || !scheduleData) return;
-    try {
-      localStorage.setItem(`big10survivor-plan-${scheduleData.season}`, JSON.stringify(planData));
-    } catch {}
-    // Only real edits are uploaded — never the freshly loaded plan, and never
-    // when the server couldn't be read (a save replaces the whole plan).
-    if (!needsSave({ planData, ...syncRef.current })) return;
-    const sent = planData;
-    // Best-effort: if it fails, the next edit uploads the latest plan anyway.
-    api.savePlan(scheduleData.season, sent)
-      .then(() => { syncRef.current.syncedPlan = sent; })
-      .catch(() => {});
-  }, [planData, scheduleData, planLoaded]);
+    if (!planLoaded) return;
+    writerRef.current?.submit(planData);
+  }, [planData, planLoaded]);
 
   // week -> team -> { opponentAbbr, isHome, game }
   const scheduleMap = useMemo(() => {
@@ -156,6 +157,10 @@ export default function PlanningSheet() {
         if (kept.length !== teams.length) changed = true;
         if (kept.length) next[week] = kept;
       }
+      // Hiding picks whose game locked isn't a user edit, so it must not upload
+      // by itself (it would also overwrite changes made on another device).
+      // Idempotent, so safe if React runs this updater twice.
+      if (changed) writerRef.current?.rebase(prev, next);
       return changed ? next : prev;
     });
   }, [scheduleData, scheduleMap, actuallyUsedTeams]);
@@ -224,10 +229,10 @@ export default function PlanningSheet() {
 
   return (
     <div>
-      {syncOffline && (
-        <div className="mb-3 text-xs text-amber-400 bg-amber-950/30 border border-amber-800 rounded px-3 py-1.5">
-          Couldn't reach the server, so your plan is saved on this device only and won't auto-submit.
-          Reload to reconnect.
+      {syncStatus === 'failed' && (
+        <div role="alert" className="mb-3 flex items-center justify-between gap-3 text-xs text-amber-400 bg-amber-950/30 border border-amber-800 rounded px-3 py-1.5">
+          <span>Your latest change hasn't been saved, so it won't auto-submit yet.</span>
+          <button onClick={() => writerRef.current?.retry()} className="underline whitespace-nowrap">Retry</button>
         </div>
       )}
       <div className="flex items-center justify-between mb-3 flex-wrap gap-2">

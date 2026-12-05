@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../api/index.js';
 import { useAuth } from '../App.jsx';
-import { loadView } from '../lib/pollState.js';
+import { initialPoll, pollSucceeded, pollFailed, loadView } from '../lib/pollState.js';
 import { BIG_TEN_TEAMS } from '../../../shared/bigTenTeams.js';
 
 function StatusIcon({ player, seasonOver, isTie }) {
@@ -78,9 +78,8 @@ export default function Leaderboard() {
   const [seasonOver, setSeasonOver] = useState(false);
   const [totalPot, setTotalPot] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [loaded, setLoaded] = useState(false);
-  const [actionError, setActionError] = useState('');
+  const [poll, setPoll] = useState(initialPoll);
+  const [paymentError, setPaymentError] = useState(null); // { id, message } for the row it belongs to
   const [togglingPaid, setTogglingPaid] = useState(null);
   const [editingName, setEditingName] = useState(null);
   const [nameDraft, setNameDraft] = useState('');
@@ -96,10 +95,9 @@ export default function Leaderboard() {
         setSeason(data.season);
         setSeasonOver(data.seasonOver);
         setTotalPot(data.totalPot);
-        setError('');
-        setLoaded(true);
+        setPoll(pollSucceeded());
       } catch (err) {
-        setError('Failed to load standings');
+        setPoll(prev => pollFailed(prev, 'Failed to load standings'));
       } finally {
         setLoading(false);
       }
@@ -112,14 +110,14 @@ export default function Leaderboard() {
 
   const handleTogglePaid = async (player) => {
     setTogglingPaid(player.id);
-    setActionError('');
+    setPaymentError(null);
     try {
       await api.setUserPaid(player.id, !player.isPaid);
       setLeaderboard(prev => prev.map(p =>
         p.id === player.id ? { ...p, isPaid: !player.isPaid } : p
       ));
     } catch (err) {
-      setActionError(err.message || 'Failed to update payment status');
+      setPaymentError({ id: player.id, message: err.message || 'Failed to update payment status' });
     }
     setTogglingPaid(null);
   };
@@ -154,11 +152,11 @@ export default function Leaderboard() {
     );
   }
 
-  if (loadView({ error, hasData: loaded }) === 'blocking') {
-    return <div className="text-center py-12 text-red-400">{error}</div>;
+  if (loadView({ error: poll.error, hasData: poll.loaded }) === 'blocking') {
+    return <div className="text-center py-12 text-red-400">{poll.error}</div>;
   }
 
-  const staleNote = loadView({ error, hasData: loaded }) === 'stale' && (
+  const staleNote = loadView({ error: poll.error, hasData: poll.loaded }) === 'stale' && (
     <div className="text-xs text-amber-400 bg-amber-950/30 border border-amber-800 rounded px-3 py-1.5 text-center">
       Couldn't refresh — showing what was loaded earlier.
     </div>
@@ -207,6 +205,9 @@ export default function Leaderboard() {
                 >
                   {togglingPaid === player.id ? '...' : (player.isPaid ? 'Mark unpaid' : 'Mark paid')}
                 </button>
+              )}
+              {paymentError?.id === player.id && (
+                <span role="alert" className="text-xs text-red-400">{paymentError.message}</span>
               )}
               {user.isAdmin && editingName !== player.id && (
                 <button
@@ -318,9 +319,6 @@ export default function Leaderboard() {
   return (
     <div className="space-y-6">
       {staleNote}
-      {actionError && (
-        <div className="text-xs text-red-400 bg-red-950/30 border border-red-800 rounded px-3 py-1.5">{actionError}</div>
-      )}
       <div className="flex items-center justify-between">
         <h2 className="text-xl font-bold text-white">{seasonOver ? 'Final Standings' : 'Still Alive'}</h2>
         <div className="text-right">

@@ -1,9 +1,9 @@
-// Decides how the Plan tab loads and syncs its plan, kept free of React so it
-// can be tested. The server copy is authoritative (the auto-picker reads it);
-// localStorage is only a fallback and a one-time migration source.
+// Plan-tab sync logic, kept free of React so it can be tested. The server copy
+// is the only source of truth (the auto-picker reads it); there is deliberately
+// no localStorage copy, which could leak between accounts on a shared browser
+// and resurrect plans cleared elsewhere.
 
-// Keeps only { [week]: [teamName, ...] } entries that are well-formed, so a
-// corrupt localStorage value can't reach the UI or be uploaded.
+// Keeps only { [week]: [teamName, ...] } entries that are well-formed.
 export function sanitizePlan(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   const out = {};
@@ -21,28 +21,67 @@ export function serializePlan(plan) {
   return JSON.stringify(Object.keys(clean).sort().map(week => [week, clean[week]]));
 }
 
-const isEmpty = plan => Object.keys(plan).length === 0;
-
-// Works out what to show once the server and localStorage have both been read.
-//   planData    - what the sheet starts with
-//   syncedPlan  - what the server is known to hold (null if we couldn't ask)
-//   syncEnabled - whether edits may be uploaded
-//
-// If the server couldn't be read we must NOT upload anything: our view could be
-// stale or empty, and a save replaces the whole plan.
-export function resolveInitialPlan({ serverPlan, serverOk, localPlan }) {
-  const server = sanitizePlan(serverPlan);
-  const local = sanitizePlan(localPlan);
-
-  if (!serverOk) return { planData: local, syncedPlan: null, syncEnabled: false };
-  if (!isEmpty(server)) return { planData: server, syncedPlan: server, syncEnabled: true };
-  // Server has nothing: adopt a plan made before server sync existed. It is
-  // uploaded because it differs from the (empty) synced plan.
-  return { planData: local, syncedPlan: {}, syncEnabled: true };
+// A GET /plan response only counts if it really holds a plan object. The API
+// client turns an unreadable body into {}, which must not look like "no plan".
+export function isPlanResponse(planData) {
+  return planData !== null && typeof planData === 'object' && !Array.isArray(planData);
 }
 
-// Upload only real changes after the initial load, never the initial state itself.
-export function needsSave({ planData, syncedPlan, syncEnabled }) {
-  if (!syncEnabled || syncedPlan === null) return false;
-  return serializePlan(planData) !== serializePlan(syncedPlan);
+// Uploads the plan one write at a time. Every save replaces the whole server
+// plan, so overlapping requests could land out of order, and an edit that
+// reverts an in-flight one (add a team, then remove it) must still be sent.
+//
+//   save(plan)  -> Promise; rejecting marks the writer 'failed'
+//   acknowledged -> the plan the server is known to hold
+//   onStatus(s)  -> 'saving' | 'failed' | 'idle'
+export function createPlanWriter({ save, acknowledged = {}, onStatus = () => {} }) {
+  let acked = sanitizePlan(acknowledged);
+  let latest = acked;
+  let failed = false;
+  let running = null;
+
+  const same = (a, b) => serializePlan(a) === serializePlan(b);
+
+  function start() {
+    if (running) return running;
+    running = (async () => {
+      while (!failed && !same(latest, acked)) {
+        const sent = latest;
+        onStatus('saving');
+        try {
+          await save(sent);
+          acked = sent;
+        } catch {
+          failed = true;
+        }
+      }
+      onStatus(failed ? 'failed' : 'idle');
+    })().finally(() => { running = null; });
+    return running;
+  }
+
+  return {
+    // The user's latest desired plan. Sent only if it differs from what the
+    // server holds once any in-flight save has been acknowledged.
+    submit(plan) {
+      latest = sanitizePlan(plan);
+      failed = false;
+      return start();
+    },
+    retry() {
+      failed = false;
+      return start();
+    },
+    // A change that isn't a user edit (e.g. hiding picks whose games locked)
+    // shouldn't cause an upload by itself: if nothing was pending, just treat
+    // the cleaned plan as the baseline. It reaches the server with the next real edit.
+    rebase(prev, next) {
+      if (!running && same(prev, acked)) {
+        acked = sanitizePlan(next);
+        latest = acked;
+      }
+    },
+    // Resolves once every queued save has finished.
+    idle: () => running ?? Promise.resolve(),
+  };
 }
