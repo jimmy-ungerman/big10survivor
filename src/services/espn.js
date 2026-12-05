@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { REGULAR_SEASON_WEEKS } from '../config.js';
 import { BIG_TEN_TEAMS, isBigTenTeam, normalizeBigTenName } from '../../shared/bigTenTeams.js';
 
 const ESPN_BASE = 'https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard';
@@ -74,7 +75,7 @@ async function fetchWeek(year, week) {
   }
 }
 
-export async function getFullSchedule(year, maxWeek = 13) {
+export async function getFullSchedule(year, maxWeek = REGULAR_SEASON_WEEKS) {
   const weekPromises = Array.from({ length: maxWeek }, (_, i) => fetchWeek(year, i + 1));
   const allWeeks = await Promise.all(weekPromises);
 

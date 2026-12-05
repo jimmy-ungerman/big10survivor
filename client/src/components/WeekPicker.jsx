@@ -481,7 +481,7 @@ export default function WeekPicker() {
           className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-gray-800/50 transition-colors"
         >
           <span className="text-sm font-semibold text-gray-300">
-            Remaining Teams ({teamsRemaining} of 18)
+            Remaining Teams ({teamsRemaining} of {BIG_TEN_TEAMS.length})
           </span>
           <span className="text-gray-500 text-sm">{showRemainingTeams ? '▲' : '▼'}</span>
         </button>
