@@ -143,17 +143,20 @@ router.get('/', requireAuth, (req, res) => {
     };
   });
 
-  // Active players first, then eliminated players. Within each group: weeks
-  // survived (most first), then, for eliminated players, the later they went out
-  // the higher they rank (someone whose week was voided can have the same wins as
-  // someone who went out earlier), then name so the order never depends on
-  // sign-up order.
+  // Active players first, ranked by weeks survived. Then eliminated players,
+  // ranked by how late they went out (wins can undercount that: a voided week
+  // leaves a player with fewer wins than the week they lasted to), then by weeks
+  // survived. Ties fall back to name, then id, so the order never depends on
+  // sign-up order (localeCompare treats canonically equivalent names as equal).
   leaderboard.sort((a, b) => {
     if (a.isEliminated !== b.isEliminated) return a.isEliminated ? 1 : -1;
+    const byOutWeek = a.isEliminated ? (b.eliminatedWeek ?? 0) - (a.eliminatedWeek ?? 0) : 0;
     return (
+      byOutWeek ||
       b.weeksSurvived - a.weeksSurvived ||
-      (b.eliminatedWeek ?? 0) - (a.eliminatedWeek ?? 0) ||
-      a.username.localeCompare(b.username)
+      a.username.localeCompare(b.username) ||
+      (a.username < b.username ? -1 : a.username > b.username ? 1 : 0) ||
+      a.id - b.id
     );
   });
 

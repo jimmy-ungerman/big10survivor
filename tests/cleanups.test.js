@@ -38,16 +38,43 @@ describe('leaderboard order', () => {
     const res = await app.as(alive).get('/lb');
     assert.deepEqual(names(res), ['user1', 'user3', 'user4', 'user2']); // alive, then week 6 (by name), then week 5
   });
+
+  test('lasting longer outranks winning more, even when a voided week left fewer wins', async () => {
+    const [alive, earlier, longer] = [addUser(), addUser(), addUser()];
+    // `earlier` went out in week 5 with 4 wins; `longer` lasted to week 6 with only 3 (two weeks were voided).
+    setup([[alive, [1, 2]], [earlier, [1, 2, 3, 4]], [longer, [1, 4, 5]]]);
+    out(earlier, 5); out(longer, 6);
+    const res = await app.as(alive).get('/lb');
+    assert.deepEqual(names(res), ['user1', 'user3', 'user2']);
+  });
+
+  test('players who tie on everything, including a name that compares equal, keep a fixed order', async () => {
+    const [alive, a, b] = [addUser(), addUser(), addUser()];
+    setup([[alive, [1, 2]], [a, [1, 2]], [b, [1, 2]]]);
+    out(a, 3); out(b, 3);
+    // Two spellings of the same name (precomposed vs combining accent): localeCompare says
+    // they are equal. `b` signed up second but has the smaller code-unit spelling, so only a
+    // real fallback (not sign-up order) puts it first.
+    query('UPDATE users SET username = $2 WHERE id = $1', [a, 'Jos\u00e9']);
+    query('UPDATE users SET username = $2 WHERE id = $1', [b, 'Jose\u0301']);
+    const first = names(await app.as(alive).get('/lb'));
+    const second = names(await app.as(alive).get('/lb'));
+    assert.deepEqual(first, second);
+    assert.deepEqual(first.slice(1), ['Jose\u0301', 'Jos\u00e9']);
+  });
 });
 
 describe('stale planned picks', () => {
   beforeEach(resetWorld);
   const plan = (userId, week, team) => query(
     'INSERT INTO planned_picks (user_id, season, week_number, team_name) VALUES ($1, $2, $3, $4)', [userId, YEAR, week, team]);
+  const pickedTeams = userId => query(
+    "SELECT g.home_team FROM picks p JOIN games g ON g.id = p.game_id WHERE p.user_id = $1", [userId]
+  ).rows.map(r => r.home_team.replace(/ (Buckeyes|Wolverines)$/, ''));
   const remaining = () => query('SELECT week_number, team_name FROM planned_picks ORDER BY week_number, team_name').rows
     .map(r => `${r.week_number}:${r.team_name}`);
 
-  test('rows for weeks that have passed are removed; current and future weeks are kept', async () => {
+  test('rows for weeks that have passed are removed, and the current week is still delivered', async () => {
     const user = addUser(); addUser();
     finishGame(addGame({ week: 1, home: 'Michigan', away: 'Akron Zips' }), 20, 10);
     addGame({ week: 2, home: 'Ohio State', away: 'Akron Zips' });
@@ -56,8 +83,33 @@ describe('stale planned picks', () => {
     plan(user, 2, 'Ohio State'); // the current week
     plan(user, 3, 'Iowa');       // a future week
     await applyPlannedPicks();
-    assert.ok(!remaining().includes('1:Michigan'));
-    assert.ok(remaining().includes('3:Iowa'));
+    assert.deepEqual(remaining(), ['3:Iowa']);         // week 1 cleaned, week 2 consumed, week 3 kept
+    assert.deepEqual(pickedTeams(user), ['Ohio State']); // and the current plan really became a pick
+  });
+
+  test('a plan for a week held open by a postponed game survives, and is delivered once it reopens', async () => {
+    const user = addUser(); addUser();
+    finishGame(addGame({ week: 1, home: 'Iowa', away: 'Akron Zips' }), 20, 10);
+    const postponed = addGame({ week: 1, home: 'Michigan', away: 'Akron Zips', status: 'postponed' });
+    addGame({ week: 2, home: 'Ohio State', away: 'Akron Zips', startsIn: 8 * 24 * HOUR });
+    plan(user, 1, 'Michigan');
+    await applyPlannedPicks();                         // week 2 is "current" while the game is postponed
+    assert.deepEqual(remaining(), ['1:Michigan']);     // so the plan must not be thrown away
+
+    query("UPDATE games SET status = 'scheduled' WHERE id = $1", [postponed]); // ESPN reschedules it
+    await applyPlannedPicks();
+    assert.deepEqual(remaining(), []);
+    assert.deepEqual(pickedTeams(user), ['Michigan']);
+  });
+
+  test('a plan for a cancelled game is removed (it can never be played)', async () => {
+    const user = addUser(); addUser();
+    finishGame(addGame({ week: 1, home: 'Iowa', away: 'Akron Zips' }), 20, 10);
+    addGame({ week: 1, home: 'Michigan', away: 'Akron Zips', status: 'cancelled' });
+    addGame({ week: 2, home: 'Ohio State', away: 'Akron Zips' });
+    plan(user, 1, 'Michigan');
+    await applyPlannedPicks();
+    assert.deepEqual(remaining(), []);
   });
 
   test('a failed attempt in the current week is still retried, not deleted', async () => {

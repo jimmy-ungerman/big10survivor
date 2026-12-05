@@ -28,10 +28,17 @@ export async function applyPlannedPicks() {
     const week = getCurrentWeek(season);
     if (!week) return;
 
-    // A plan for a week that has passed can never be delivered. Without this,
-    // one that failed (team already used, cap reached) would be retried forever.
+    // Only the current week's plans are ever selected below, so a plan for a
+    // week that has passed would sit in the table unused. Remove those, except
+    // for a week still held by a postponed game: it can be rescheduled, which
+    // makes that week current again, and the player's choice must still be there.
+    // (A cancelled game never reopens, so its plans are removed.)
     query(
-      'DELETE FROM planned_picks WHERE season < $1 OR (season = $1 AND week_number < $2)',
+      `DELETE FROM planned_picks
+       WHERE (season < $1 OR (season = $1 AND week_number < $2))
+         AND NOT (season = $1 AND week_number IN (
+           SELECT week_number FROM games WHERE season = $1 AND status = 'postponed'
+         ))`,
       [season, week]
     );
 
