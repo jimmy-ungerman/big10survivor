@@ -245,7 +245,12 @@ export default function Leaderboard() {
                 ))}
               </div>
             )}
-            {player.currentWeekPicks.length === 0 && !player.isEliminated && !seasonOver && (
+            {player.hiddenPickCount > 0 && (
+              <div className="text-xs text-gray-500 mt-1">
+                {player.hiddenPickCount} pick{player.hiddenPickCount !== 1 ? 's' : ''} hidden until kickoff
+              </div>
+            )}
+            {player.currentWeekPicks.length === 0 && player.hiddenPickCount === 0 && !player.isEliminated && !seasonOver && (
               <div className="text-xs text-gray-600 mt-1">No picks yet this week</div>
             )}
 
