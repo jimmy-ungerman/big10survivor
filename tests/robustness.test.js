@@ -227,7 +227,7 @@ describe('ESPN client', () => {
     const warn = mock.method(console, 'warn', () => {});
     const h = http(failing(404));
     const r = await fetchWeek(2027, 4, { http: h, retryDelayMs: 0 });
-    assert.deepEqual(r, { events: [], ok: false, status: 404 });
+    assert.deepEqual(r, { events: [], ok: false, status: 404, kind: 'http' });
     assert.equal(h.calls, 1);
     assert.match(String(warn.mock.calls[0].arguments[0]), /week 4/);
     warn.mock.restore();
@@ -268,6 +268,34 @@ describe('ESPN client', () => {
       const r = await fetchWeek(2027, 2, { http: h, retryDelayMs: 0 });
       assert.equal(r.ok, false, JSON.stringify(body));
     }
+    warn.mock.restore();
+  });
+
+  test('fetchWeek keeps the invalid-body failure kind after the retry, and tells it apart from other failures', async () => {
+    const warn = mock.method(console, 'warn', () => {});
+    const invalid = await fetchWeek(2027, 1, { http: http({ data: {} }), retryDelayMs: 0 });
+    assert.deepEqual(invalid, { events: [], ok: false, status: undefined, kind: 'invalid-body' });
+    assert.equal((await fetchWeek(2027, 1, { http: http(failing(503)), retryDelayMs: 0 })).kind, 'http');
+    assert.equal((await fetchWeek(2027, 1, { http: http(failing()), retryDelayMs: 0 })).kind, 'network');
+    // A bad body that recovers on the retry is just a success.
+    assert.equal((await fetchWeek(2027, 1, { http: http({ data: {} }, ok([])), retryDelayMs: 0 })).ok, true);
+    warn.mock.restore();
+  });
+
+  test('a week that keeps returning 200 without events does not stop the live-score poll, and is still a failed week for the schedule', async () => {
+    const warn = mock.method(console, 'warn', () => {});
+    const event = id => ({ id, date: '2030-09-01T16:00Z', status: { type: { state: 'in' } }, competitions: [{ competitors: [
+      { homeAway: 'home', score: '14', team: { displayName: 'Michigan Wolverines', abbreviation: 'M' } },
+      { homeAway: 'away', score: '3', team: { displayName: 'Purdue Boilermakers', abbreviation: 'P' } }] }] });
+    // Week 1 always answers 200 with a body that has no events array; week 2 has the game.
+    const h = async url => /week=1&/.test(url) ? { data: { message: 'try again later' } } : ok(/week=2&/.test(url) ? [event('A')] : []);
+
+    const found = await fetchLiveScores(['A'], 2027, { http: h, retryDelayMs: 0 });
+    assert.deepEqual(found.map(g => [g.espnId, g.homeScore]), [['A', 14]]);
+
+    const schedule = await getFullSchedule(2027, 3, { http: h, retryDelayMs: 0 });
+    assert.deepEqual(schedule.failedWeeks, [1]);
+    assert.deepEqual(Object.keys(schedule.schedule), ['2']);
     warn.mock.restore();
   });
 

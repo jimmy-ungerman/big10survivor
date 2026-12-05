@@ -67,10 +67,19 @@ export function parseEvents(events) {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// ESPN answered 200 but the body isn't a scoreboard (an error object, an HTML page).
+// Distinct from an unreachable ESPN: the service is up, so one bad week says
+// nothing about the others.
+class InvalidScoreboardError extends Error {
+  kind = 'invalid-body';
+}
+
 // A network error, a 429 or a 5xx may pass on a second try; a 404 will not.
 const isRetryable = err => !err.response || err.response.status >= 500 || err.response.status === 429;
 
-// Returns { events, ok, status }. `ok: false` means ESPN could not be read, which is not
+// Returns { events, ok, status, kind }. `kind` says why a failed week failed:
+// 'invalid-body' (200 but not a scoreboard), 'http' (an error status) or
+// 'network' (no response). `ok: false` means ESPN could not be read, which is not
 // the same as a week with no games, so callers can tell the difference. Tries
 // twice for transient errors and always logs why it gave up.
 // `http` and `retryDelayMs` are injectable for tests.
@@ -82,7 +91,7 @@ export async function fetchWeek(year, week, { http = (url, opts) => axios.get(ur
       const { data } = await http(url, { timeout: 10000 });
       // A 200 that isn't a scoreboard (an error object, an HTML page) must not
       // pass as "a week with no games". ESPN sends `events: []` for empty weeks.
-      if (!Array.isArray(data?.events)) throw new Error('Invalid ESPN scoreboard response: expected an events array');
+      if (!Array.isArray(data?.events)) throw new InvalidScoreboardError('Invalid ESPN scoreboard response: expected an events array');
       return { events: data.events, ok: true };
     } catch (err) {
       lastError = err;
@@ -91,7 +100,9 @@ export async function fetchWeek(year, week, { http = (url, opts) => axios.get(ur
     }
   }
   console.warn(`ESPN: could not load ${year} week ${week}: ${lastError?.message ?? lastError}`);
-  return { events: [], ok: false, status: lastError?.response?.status };
+  const status = lastError?.response?.status;
+  const kind = lastError?.kind ?? (status ? 'http' : 'network');
+  return { events: [], ok: false, status, kind };
 }
 
 export async function getFullSchedule(year, maxWeek = REGULAR_SEASON_WEEKS, fetchOptions) {
@@ -121,10 +132,11 @@ export async function fetchLiveScores(espnIds, year, fetchOptions) {
   const results = [];
   // Walk the season's weeks until all of the IDs are found
   for (let week = 1; week <= 15; week++) {
-    const { events, ok, status } = await fetchWeek(year, week, fetchOptions);
+    const { events, ok, status, kind } = await fetchWeek(year, week, fetchOptions);
     if (!ok) {
-      // One week's URL missing doesn't mean the rest are: keep going.
-      if (status === 404) continue;
+      // One week's URL missing, or one week's body unusable, doesn't mean the
+      // rest are: keep going.
+      if (status === 404 || kind === 'invalid-body') continue;
       // ESPN is unreachable: stop rather than wait out 15 more timeouts, and try again next tick.
       break;
     }
