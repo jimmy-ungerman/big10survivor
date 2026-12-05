@@ -17,6 +17,7 @@ export default function ChangePasswordPanel({ onClose }) {
   const submit = async (e) => {
     e.preventDefault();
     setError('');
+    setDone(false);
     if (next !== confirm) return setError('The new passwords do not match');
     if (next.length < MIN_PASSWORD_LENGTH) return setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
 

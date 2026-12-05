@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
+import { MIN_PASSWORD_LENGTH } from '../../shared/passwordPolicy.js';
 import { requireAdmin } from '../middleware/auth.js';
 import { query } from '../db/index.js';
 import { currentSeason, getCurrentWeek, seedSchedule, IncompleteScheduleError } from '../services/schedule.js';
@@ -189,7 +190,7 @@ router.post('/users/:id/reset-password', requireAdmin, async (req, res) => {
   const { tempPassword } = req.body ?? {};
 
   if (!isValidPassword(tempPassword)) {
-    return res.status(400).json({ error: 'Temporary password must be at least 4 characters' });
+    return res.status(400).json({ error: `Temporary password must be at least ${MIN_PASSWORD_LENGTH} characters` });
   }
 
   const { rows } = query('SELECT id, username FROM users WHERE id = $1', [id]);

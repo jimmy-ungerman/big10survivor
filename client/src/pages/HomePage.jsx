@@ -49,6 +49,7 @@ export default function HomePage() {
             <span className="text-sm text-gray-400 hidden sm:block">{user?.username}</span>
             <button
               onClick={() => setShowPassword(open => !open)}
+              aria-expanded={showPassword}
               className="text-sm text-gray-400 hover:text-white transition-colors"
             >
               Password

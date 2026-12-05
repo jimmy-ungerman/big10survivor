@@ -3,6 +3,7 @@ import { test, describe, before, after, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import bcrypt from 'bcryptjs';
 import { createAuthRouter } from '../src/routes/auth.js';
+import { createAttemptLimiter } from '../src/middleware/rateLimit.js';
 import adminRouter from '../src/routes/admin.js';
 import picksRouter from '../src/routes/picks.js';
 import { createApp } from '../src/app.js';
@@ -127,33 +128,122 @@ describe('login rate limiting', () => {
     compare.mock.restore();
   });
 
-  describe('behind a proxy that is not configured as trusted', () => {
-    test("the shared proxy address is not treated as one client's, so players aren't locked out together", async () => {
-      // default clientIp, no trust proxy, requests carrying X-Forwarded-For (as through the ingress)
+  describe('where the address comes from', () => {
+    const post = (port, username, password, headers = {}) => fetch(`http://127.0.0.1:${port}/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ username, password }) }).then(r => r.status);
+
+    test('a client-supplied X-Forwarded-For does not let it escape the address limits', async () => {
       clock = 1_000_000;
       app = await startApp({ '/auth': createAuthRouter({ now: () => clock, limits: { perIp: 3 } }) });
       const warn = mock.method(console, 'warn', () => {});
       userWithPassword('alice');
-      const viaProxy = { ip: undefined };
-      const call = (username, pw) => fetch(`http://127.0.0.1:${app.port}/auth/login`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.7, 10.1.1.1' },
-        body: JSON.stringify({ username, password: pw }) }).then(r => r.status);
-      for (let i = 0; i < 6; i++) assert.equal(await call(`ghost${i}`, 'nope-nope-1'), 401); // over the per-IP limit of 3
-      assert.equal(await call('alice', PASSWORD), 200);          // still fine: the IP bucket is skipped
-      assert.equal(warn.mock.calls.filter(c => /TRUST_PROXY/.test(String(c.arguments[0]))).length, 1); // said once, not per request
-      void viaProxy;
+      // Six guesses, each claiming a different origin. Express ignores the header without TRUST_PROXY, and so do we.
+      for (let i = 0; i < 3; i++) assert.equal(await post(app.port, `ghost${i}`, 'nope-nope-1', { 'X-Forwarded-For': `198.51.100.${i}` }), 401);
+      assert.equal(await post(app.port, 'alice', PASSWORD, { 'X-Forwarded-For': '198.51.100.99' }), 429);
       warn.mock.restore();
     });
 
-    test('without a proxy header the per-IP limit applies as normal', async () => {
+    test('says once that the proxy address is what is being counted, and how to fix it', async () => {
+      clock = 1_000_000;
+      app = await startApp({ '/auth': createAuthRouter({ now: () => clock }) });
+      const warn = mock.method(console, 'warn', () => {});
+      userWithPassword('alice');
+      for (let i = 0; i < 3; i++) await post(app.port, 'alice', PASSWORD, { 'X-Forwarded-For': '203.0.113.7, 10.1.1.1' });
+      const hints = warn.mock.calls.map(c => String(c.arguments[0])).filter(m => /TRUST_PROXY/.test(m));
+      assert.equal(hints.length, 1);
+      assert.match(hints[0], /LOGIN_LIMIT_BY=username/);
+      warn.mock.restore();
+    });
+
+    test('limiting by username only is an explicit setting, and then address limits are off', async () => {
+      clock = 1_000_000;
+      app = await startApp({ '/auth': createAuthRouter({ now: () => clock, limits: { by: 'username', perIp: 3, perUser: 4 } }) });
+      userWithPassword('alice');
+      for (let i = 0; i < 10; i++) assert.equal(await post(app.port, `ghost${i}`, 'nope-nope-1', { 'X-Forwarded-For': '203.0.113.7' }), 401);
+      assert.equal(await post(app.port, 'alice', PASSWORD), 200);          // many guesses at other names did not lock alice
+      for (let i = 0; i < 4; i++) await post(app.port, 'alice', 'nope-nope-1');
+      assert.equal(await post(app.port, 'alice', PASSWORD), 429);          // but the per-username limit still holds
+    });
+
+    test('without a proxy header the per-address limit applies as normal', async () => {
       clock = 1_000_000;
       app = await startApp({ '/auth': createAuthRouter({ now: () => clock, limits: { perIp: 3 } }) });
       userWithPassword('alice');
-      const call = (username, pw) => fetch(`http://127.0.0.1:${app.port}/auth/login`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password: pw }) }).then(r => r.status);
-      for (let i = 0; i < 3; i++) await call(`ghost${i}`, 'nope-nope-1');
-      assert.equal(await call('alice', PASSWORD), 429);
+      for (let i = 0; i < 3; i++) await post(app.port, `ghost${i}`, 'nope-nope-1');
+      assert.equal(await post(app.port, 'alice', PASSWORD), 429);
     });
+  });
+
+  describe('counting attempts', () => {
+    test('overlapping guesses are counted as they start, so a burst cannot all get password hashing', async () => {
+      await start();
+      userWithPassword('alice');
+      const compare = mock.method(bcrypt, 'compare');
+      const results = await Promise.all(Array.from({ length: 12 }, () => api.login('alice', 'nope-nope-1')));
+      assert.equal(results.filter(r => r.status === 401).length, 5);
+      assert.equal(results.filter(r => r.status === 429).length, 7);
+      assert.equal(compare.mock.calls.length, 5); // not 12
+      compare.mock.restore();
+    });
+
+    test('a correct password in a burst is not charged against the address budget', async () => {
+      await start({ perIp: 3 });
+      userWithPassword('alice');
+      for (let i = 0; i < 10; i++) assert.equal((await api.login('alice', PASSWORD)).status, 200);
+    });
+
+    test('a correct password clears the lock at every address, not just the one it came from', async () => {
+      await start();
+      userWithPassword('alice');
+      for (let i = 0; i < 5; i++) await api.login('alice', 'nope-nope-1', { ip: '10.0.0.1' }); // locked at home
+      assert.equal((await api.login('alice', PASSWORD, { ip: '10.0.0.1' })).status, 429);
+      assert.equal((await api.login('alice', PASSWORD, { ip: '10.0.0.2' })).status, 200);       // signs in elsewhere
+      assert.equal((await api.login('alice', PASSWORD, { ip: '10.0.0.1' })).status, 200);       // and home works again
+    });
+
+    test('accounts that differ only in case or padding never share a counter', async () => {
+      await start();
+      query('DROP INDEX IF EXISTS idx_users_username_nocase'); // legacy data the unique index would normally prevent
+      userWithPassword('Sam'); userWithPassword('sam'); userWithPassword('sam ');
+      for (let i = 0; i < 5; i++) await api.login('sam', 'nope-nope-1');
+      assert.equal((await api.login('sam', PASSWORD)).status, 429);   // that one is locked...
+      assert.equal((await api.login('Sam', PASSWORD)).status, 200);   // ...its look-alikes are not
+      assert.equal((await api.login('sam ', PASSWORD)).status, 200);
+    });
+
+    test('a name that does not exist is limited like one that does, whatever its capitalisation', async () => {
+      await start();
+      for (const name of ['ghost', 'GHOST', 'Ghost', 'gHoSt', 'ghost']) assert.equal((await api.login(name, 'nope-nope-1')).status, 401);
+      assert.equal((await api.login('Ghost', 'nope-nope-1')).status, 429);
+    });
+  });
+});
+
+describe('the attempt limiter itself', () => {
+  test('memory stays bounded when flooded with distinct names, and the newest still lock', () => {
+    let clock = 0;
+    const limiter = createAttemptLimiter({ now: () => clock, limits: { maxBuckets: 20 } });
+    for (let i = 0; i < 500; i++) limiter.begin('203.0.113.9', `name:flood${i}`);
+    assert.ok(limiter.size() <= 20, `size ${limiter.size()}`);
+    for (let i = 0; i < 5; i++) limiter.begin('203.0.113.9', 'name:victim');
+    assert.equal(limiter.begin('203.0.113.9', 'name:victim').blocked, true);
+  });
+
+  test('expired buckets are cleaned out as new ones arrive', () => {
+    let clock = 0;
+    const limiter = createAttemptLimiter({ now: () => clock, limits: { maxBuckets: 10 } });
+    for (let i = 0; i < 10; i++) limiter.begin(null, `name:old${i}`);
+    clock += 16 * MINUTE;
+    limiter.begin(null, 'name:new');
+    assert.ok(limiter.size() <= 10);
+    assert.equal(limiter.begin(null, 'name:old0').blocked, false);
+  });
+
+  test('keys are bounded in length, so a huge username cannot be used to bloat memory', () => {
+    const limiter = createAttemptLimiter();
+    const long = 'x'.repeat(100_000);
+    for (let i = 0; i < 5; i++) limiter.begin('203.0.113.9', `name:${long}`);
+    assert.equal(limiter.begin('203.0.113.9', `name:${long}y`).blocked, true); // same first 80 characters, same bucket
   });
 });
 
@@ -234,9 +324,48 @@ describe('sessions are tied to the account', () => {
     assert.equal((await api.get('/admin/not-joined', { cookie })).status, 403);
   });
 
-  test('tokens issued before sessions were versioned keep working until the password changes', async () => {
+  test('tokens issued before sessions were versioned keep working until the password changes, then stop', async () => {
     const alice = userWithPassword('alice');
-    assert.equal((await me(`token=${tokenFor(alice)}`)).status, 200); // no version claim = version 0
+    const legacy = `token=${tokenFor(alice)}`; // no version claim = version 0
+    assert.equal((await me(legacy)).status, 200);
+    const phone = await loginCookie('alice');
+    assert.equal((await api.post('/auth/change-password', { currentPassword: PASSWORD, newPassword: 'a-new-passphrase' }, { cookie: phone })).status, 200);
+    assert.equal((await me(legacy)).status, 401);
+  });
+
+  test('an ended session does not clear the cookie, since the device may already hold the new one', async () => {
+    const alice = userWithPassword('alice');
+    const stale = await loginCookie('alice');
+    query('UPDATE users SET token_version = token_version + 1 WHERE id = $1', [alice]);
+    const res = await me(stale);
+    assert.equal(res.status, 401);
+    assert.equal(res.headers.get('set-cookie'), null);
+  });
+
+  test('a deleted account is cleared (nothing newer can exist)', async () => {
+    const alice = userWithPassword('alice');
+    const session = await loginCookie('alice');
+    query('DELETE FROM season_entries WHERE user_id = $1', [alice]);
+    query('DELETE FROM users WHERE id = $1', [alice]);
+    assert.match((await me(session)).headers.get('set-cookie') ?? '', /token=;/);
+  });
+
+  test('a password change that loses a race with an admin reset does not overwrite the reset', async () => {
+    const alice = userWithPassword('alice');
+    const session = await loginCookie('alice');
+    const realHash = bcrypt.hash;
+    // While the new password is being hashed, an admin resets the account.
+    const hash = mock.method(bcrypt, 'hash', async (...args) => {
+      query("UPDATE users SET password_hash = 'RESET-BY-ADMIN', must_change_password = 1, token_version = token_version + 1 WHERE id = $1", [alice]);
+      return realHash.apply(bcrypt, args);
+    });
+    const res = await api.post('/auth/change-password', { currentPassword: PASSWORD, newPassword: 'a-new-passphrase' }, { cookie: session });
+    hash.mock.restore();
+    assert.equal(res.status, 409);
+    assert.equal(res.cookie, null, 'no fresh session is issued');
+    const row = query('SELECT password_hash, must_change_password FROM users WHERE id = $1', [alice]).rows[0];
+    assert.equal(row.password_hash, 'RESET-BY-ADMIN');
+    assert.equal(row.must_change_password, 1);
   });
 });
 
@@ -306,6 +435,16 @@ describe('password length', () => {
     const body = (password, username) => ({ username, password, fullName: 'Some One' });
     assert.equal((await api.post('/auth/register', body('1234567', 'a1'), { ip: '10.6.0.1' })).status, 400);
     assert.equal((await api.post('/auth/register', body('12345678', 'a2'), { ip: '10.6.0.2' })).status, 200);
+  });
+
+  test('a password reset tells the admin the real minimum', async () => {
+    const boss = userWithPassword('boss', PASSWORD, { admin: true });
+    const target = userWithPassword('someone');
+    const cookie = (await api.login('boss', PASSWORD, { ip: '10.6.0.9' })).cookie;
+    const res = await api.post(`/admin/users/${target}/reset-password`, { tempPassword: 'abcde' }, { cookie });
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /at least 8 characters/);
+    void boss;
   });
 
   test('an admin-set temporary password needs 8 characters too', async () => {

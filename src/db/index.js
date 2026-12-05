@@ -45,6 +45,15 @@ export function ensureUsernameIndex(database = db) {
   }
 }
 
+// Every authenticated request reads this column, so unlike the older best-effort
+// migrations a failure here (a write lock, a full disk) must stop startup.
+export function ensureTokenVersionColumn(database = db) {
+  const columns = database.prepare('PRAGMA table_info(users)').all();
+  if (!columns.some(column => column.name === 'token_version')) {
+    database.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0');
+  }
+}
+
 export function initDb() {
   const schema = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
   db.exec(schema);
@@ -53,7 +62,7 @@ export function initDb() {
   try { db.exec('ALTER TABLE users ADD COLUMN is_paid INTEGER DEFAULT 0'); } catch {}
   try { db.exec('ALTER TABLE users ADD COLUMN full_name TEXT'); } catch {}
   try { db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER DEFAULT 0'); } catch {}
-  try { db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0'); } catch {}
+  ensureTokenVersionColumn();
   try { db.exec('ALTER TABLE games ADD COLUMN home_rank INTEGER'); } catch {}
   try { db.exec('ALTER TABLE games ADD COLUMN away_rank INTEGER'); } catch {}
   try {

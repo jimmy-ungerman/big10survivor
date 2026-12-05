@@ -54,6 +54,29 @@ describe('ChangePasswordPanel', () => {
     expect(screen.getByLabelText('Current password').value).toBe('old-passphrase'); // kept, so they can retry
   });
 
+  test('a later failed attempt clears the earlier "Password updated" message', async () => {
+    api.changePassword.mockResolvedValueOnce({ ok: true }).mockRejectedValueOnce(new Error('Current password is incorrect'));
+    await mount();
+    fill();
+    await submit();
+    expect(screen.getByRole('status')).toBeTruthy();
+    fill({ current: 'wrong-wrong' });
+    await submit();
+    expect(screen.getByRole('alert').textContent).toBe('Current password is incorrect');
+    expect(screen.queryByRole('status')).toBeNull();            // not both at once
+  });
+
+  test('a later attempt that fails validation also clears it', async () => {
+    api.changePassword.mockResolvedValue({ ok: true });
+    await mount();
+    fill();
+    await submit();
+    fill({ next: 'short' });
+    await submit();
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByRole('alert')).toBeTruthy();
+  });
+
   test('Close calls onClose', async () => {
     const onClose = vi.fn();
     await mount(onClose);

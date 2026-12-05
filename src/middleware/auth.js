@@ -24,7 +24,10 @@ export function authenticate(req) {
   ).rows[0];
   if (!row) return { status: 401, error: 'User not found', clearCookie: true };
   if ((payload.v ?? 0) !== row.token_version) {
-    return { status: 401, error: 'Your session has ended. Please sign in again.', clearCookie: true };
+    // No clearCookie here: a request still carrying the old cookie can be answered
+    // after a password change has already installed the new one, and clearing it
+    // would sign out the device that was meant to stay signed in.
+    return { status: 401, error: 'Your session has ended. Please sign in again.' };
   }
   return { user: { userId: row.id, username: row.username, isAdmin: row.is_admin === 1 } };
 }

@@ -26,8 +26,10 @@ function tooManyAttempts(res, { retryAfterSeconds }) {
 
 // `now`, `clientIp` and `limits` are injectable so tests can move the clock and
 // pretend to be different addresses.
-export function createAuthRouter({ now, clientIp = createClientIp(), limits } = {}) {
+export function createAuthRouter({ now, clientIp: injectedClientIp, limits: limitOverrides } = {}) {
   const router = Router();
+  const limits = { by: process.env.LOGIN_LIMIT_BY || undefined, ...limitOverrides };
+  const clientIp = injectedClientIp ?? createClientIp({ by: limits.by });
   const loginAttempts = createAttemptLimiter({ now, limits });
   // Guessing the current password through a hijacked session: a small budget per account.
   const passwordAttempts = createAttemptLimiter({ now, limits: { perUser: 5 } });
@@ -79,21 +81,24 @@ export function createAuthRouter({ now, clientIp = createClientIp(), limits } = 
       return res.status(400).json({ error: 'Username and password required' });
     }
 
-    const ip = clientIp(req);
-    const lock = loginAttempts.check(ip, username);
-    if (lock.blocked) return tooManyAttempts(res, lock);
-
     const user = findUserForLogin(username);
+
+    // Count the attempt before the slow password check, so overlapping requests
+    // can't all be admitted. A real account is identified by its id (accounts that
+    // differ only in case or padding stay separate); a name that doesn't exist, by
+    // its normalized spelling, so it limits exactly like one that does.
+    const identity = user ? `acct:${user.id}` : `name:${username}`;
+    const attempt = loginAttempts.begin(clientIp(req), identity);
+    if (attempt.blocked) return tooManyAttempts(res, attempt);
 
     // Always do the hash comparison, even for a name that doesn't exist, so the
     // response time doesn't reveal which usernames are real.
     const matches = await bcrypt.compare(password, user ? user.password_hash : DUMMY_PASSWORD_HASH);
     if (!user || !matches) {
-      loginAttempts.fail(ip, username);
       return res.status(401).json({ error: 'Invalid username or password' });
     }
 
-    loginAttempts.succeed(ip, username);
+    attempt.succeed();
     res.cookie('token', signSession(user), COOKIE_OPTS);
     res.json({ user: userPayload(user) });
   });
@@ -116,15 +121,13 @@ export function createAuthRouter({ now, clientIp = createClientIp(), limits } = 
       if (typeof currentPassword !== 'string' || !currentPassword) {
         return res.status(400).json({ error: 'Enter your current password' });
       }
-      const account = `account:${user.id}`;
-      const lock = passwordAttempts.check(null, account);
-      if (lock.blocked) return tooManyAttempts(res, lock);
+      const attempt = passwordAttempts.begin(null, `acct:${user.id}`);
+      if (attempt.blocked) return tooManyAttempts(res, attempt);
 
       if (!(await bcrypt.compare(currentPassword, user.password_hash))) {
-        passwordAttempts.fail(null, account);
         return res.status(403).json({ error: 'Current password is incorrect' });
       }
-      passwordAttempts.succeed(null, account);
+      attempt.succeed();
     }
 
     if (await bcrypt.compare(newPassword, user.password_hash)) {
@@ -132,13 +135,19 @@ export function createAuthRouter({ now, clientIp = createClientIp(), limits } = 
     }
 
     const passwordHash = await bcrypt.hash(newPassword, 10);
-    query(
-      'UPDATE users SET password_hash = $1, must_change_password = 0, token_version = token_version + 1 WHERE id = $2',
-      [passwordHash, user.id]
-    );
+    // Only if the account is still as it was when we checked the credentials: an
+    // admin reset or another password change that landed while we were hashing
+    // revoked them, and must not be overwritten.
+    const updated = query(
+      `UPDATE users SET password_hash = $1, must_change_password = 0, token_version = token_version + 1
+       WHERE id = $2 AND token_version = $3 RETURNING *`,
+      [passwordHash, user.id, user.token_version]
+    ).rows[0];
+    if (!updated) {
+      return res.status(409).json({ error: 'Your password was changed while this was happening. Please sign in again.' });
+    }
 
-    // The bump above ended every session, this one included; issue a fresh one.
-    const updated = query('SELECT * FROM users WHERE id = $1', [user.id]).rows[0];
+    // The bump ended every session, this one included; issue a fresh one.
     res.cookie('token', signSession(updated), COOKIE_OPTS);
     res.json({ ok: true });
   });

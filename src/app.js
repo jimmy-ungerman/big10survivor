@@ -32,8 +32,10 @@ export function createApp({ distPath } = {}) {
 
   // Behind a reverse proxy, req.ip is the proxy's address unless told to trust
   // it. TRUST_PROXY is Express's setting: a number of proxies in front of the app
-  // ("2"), "loopback", or an address list. Never "true" unless the app is only
-  // reachable through the proxy, since that lets any client choose its address.
+  // ("2"), "loopback", or a list of proxy addresses/subnets. Prefer one of those.
+  // "true" trusts the whole X-Forwarded-For chain, so it is only safe if every
+  // proxy in front strips or overwrites forwarded values supplied by the client;
+  // otherwise a client can choose the address it is limited as.
   const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
   if (trustProxy !== undefined) app.set('trust proxy', trustProxy);
 
