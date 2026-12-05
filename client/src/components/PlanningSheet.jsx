@@ -2,9 +2,8 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { api } from '../api/index.js';
 import { BIG_TEN_TEAMS, normalizeBigTenName } from '../../../shared/bigTenTeams.js';
 import { sanitizePlan, isPlanResponse, createPlanWriter } from '../lib/planSync.js';
-
-// The most recent writer, so a remounted tab can wait for a save left in flight.
-let lastWriter = null;
+import * as planWriters from '../lib/planWriterRegistry.js';
+import { useAuth } from '../App.jsx';
 
 const TEAM_ABBR = {
   'Illinois': 'ILL', 'Indiana': 'IND', 'Iowa': 'IOWA', 'Maryland': 'MD',
@@ -22,44 +21,61 @@ export default function PlanningSheet() {
   const [planData, setPlanData] = useState({});
   const [planLoaded, setPlanLoaded] = useState(false);
 
+  const { user } = useAuth();
   const writerRef = useRef(null);
+  const loadedPlanRef = useRef(null); // the plan the sheet opened with; never submitted as an edit
   const [syncStatus, setSyncStatus] = useState('idle');
 
   useEffect(() => {
+    // Set when this sheet unmounts mid-load, so an abandoned load can't create a
+    // writer or touch state after a newer sheet has taken over.
+    let cancelled = false;
+
     async function load() {
       try {
         setLoading(true);
 
+        // A previous player's unsent saves must not outlive their session.
+        planWriters.forgetOthers(user.id);
+
         // If the user left this tab mid-save, wait for it so we don't read a
         // plan that is about to be replaced.
-        await lastWriter?.idle();
+        await planWriters.idle();
+        if (cancelled) return;
 
         const schedResult = await api.getSchedule();
+        if (cancelled) return;
         const picksResult = await api.getMySeasonPicks(schedResult.season);
-
-        // The server copy is the only source of truth (the auto-picker reads
-        // it). If we can't read it, say so rather than show an empty plan that
-        // a later edit would upload over the real one.
-        const planResult = await api.getPlan(schedResult.season);
-        if (!isPlanResponse(planResult?.planData)) {
-          throw new Error('Could not load your saved plan. Reload to try again.');
-        }
-
-        // Older builds mirrored the plan in localStorage. It was never keyed by
-        // account, so it is no longer read; clear whatever is left behind.
-        try {
-          Object.keys(localStorage)
-            .filter(k => k.startsWith('big10survivor-plan-'))
-            .forEach(k => localStorage.removeItem(k));
-        } catch {}
-
-        const initial = sanitizePlan(planResult.planData);
+        if (cancelled) return;
         const season = schedResult.season;
-        writerRef.current = lastWriter = createPlanWriter({
-          save: plan => api.savePlan(season, plan),
-          acknowledged: initial,
-          onStatus: setSyncStatus,
-        });
+
+        let writer = planWriters.failedWriterFor(user.id, season);
+        let initial;
+        if (writer) {
+          // A save failed before the player switched tabs. Keep their draft and
+          // its Retry instead of replacing it with the server copy.
+          initial = writer.draft();
+          writer.setOnStatus(setSyncStatus);
+          setSyncStatus('failed');
+        } else {
+          // The server copy is the only source of truth (the auto-picker reads
+          // it). If we can't read it, say so rather than show an empty plan
+          // that a later edit would upload over the real one.
+          const planResult = await api.getPlan(season);
+          if (cancelled) return;
+          if (!isPlanResponse(planResult?.planData)) {
+            throw new Error('Could not load your saved plan. Reload to try again.');
+          }
+          initial = sanitizePlan(planResult.planData);
+          writer = createPlanWriter({
+            save: plan => api.savePlan(season, plan, user.id),
+            acknowledged: initial,
+            onStatus: setSyncStatus,
+          });
+          planWriters.register(user.id, season, writer);
+        }
+        writerRef.current = writer;
+        loadedPlanRef.current = initial;
 
         // Set together so the save effect never runs against an unloaded plan.
         setScheduleData(schedResult);
@@ -67,18 +83,21 @@ export default function PlanningSheet() {
         setPlanData(initial);
         setPlanLoaded(true);
       } catch (err) {
-        setError(err.message);
+        if (!cancelled) setError(err.message);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
     load();
+    return () => { cancelled = true; };
   }, []);
 
   // Hands every plan change to the writer, which uploads only real differences
   // from what the server holds, one request at a time.
   useEffect(() => {
-    if (!planLoaded) return;
+    // The plan we opened with is not an edit. (For a restored failed draft,
+    // submitting it would quietly retry and hide the notice.)
+    if (!planLoaded || planData === loadedPlanRef.current) return;
     writerRef.current?.submit(planData);
   }, [planData, planLoaded]);
 

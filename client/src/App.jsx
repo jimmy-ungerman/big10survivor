@@ -2,6 +2,7 @@ import React, { useState, useEffect, createContext, useContext } from 'react';
 import { Routes, Route, Navigate, useNavigate } from 'react-router-dom';
 import { api } from './api/index.js';
 import { isSignedOutError } from './lib/pollState.js';
+import { disposeAll as disposePlanWriters } from './lib/planWriterRegistry.js';
 import LoginPage from './pages/LoginPage.jsx';
 import RegisterPage from './pages/RegisterPage.jsx';
 import HomePage from './pages/HomePage.jsx';
@@ -59,6 +60,7 @@ export default function App() {
   };
 
   const logout = async () => {
+    disposePlanWriters(); // nothing queued may be sent under the next player's session
     await api.logout();
     setUser(null);
     navigate('/login');

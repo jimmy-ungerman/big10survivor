@@ -36,8 +36,15 @@ export function isPlanResponse(planData) {
 //   onStatus(s)  -> 'saving' | 'failed' | 'idle'
 export function createPlanWriter({ save, acknowledged = {}, onStatus = () => {} }) {
   let acked = sanitizePlan(acknowledged);
+  // After a failed save the server may or may not have applied it (the response
+  // can be lost), so what it holds is unknown. Until a save succeeds, the latest
+  // plan is always sent, even if it equals the last plan we knew it had.
+  let ackedKnown = true;
   let latest = acked;
   let failed = false;
+  let disposed = false;
+  let notify = onStatus;
+
   // `busy` is set and cleared synchronously around the loop. Tracking it with a
   // promise's lifetime instead left a window, after the loop had finished but
   // before the promise settled, in which a new submit saw "running" and its edit
@@ -46,27 +53,31 @@ export function createPlanWriter({ save, acknowledged = {}, onStatus = () => {} 
   let current = Promise.resolve();
 
   const same = (a, b) => serializePlan(a) === serializePlan(b);
+  const pending = () => !ackedKnown || !same(latest, acked);
 
   async function drain() {
     busy = true;
     try {
-      while (!failed && !same(latest, acked)) {
+      while (!disposed && !failed && pending()) {
         const sent = latest;
-        onStatus('saving');
+        notify('saving');
         try {
           await save(sent);
           acked = sent;
+          ackedKnown = true;
         } catch {
           failed = true;
+          ackedKnown = false;
         }
       }
     } finally {
       busy = false;
     }
-    onStatus(failed ? 'failed' : 'idle');
+    if (!disposed) notify(failed ? 'failed' : 'idle');
   }
 
   function start() {
+    if (disposed) return Promise.resolve();
     if (busy) return current; // the loop re-reads `latest` after each save
     current = drain();
     return current;
@@ -76,6 +87,7 @@ export function createPlanWriter({ save, acknowledged = {}, onStatus = () => {} 
     // The user's latest desired plan. Sent only if it differs from what the
     // server holds once any in-flight save has been acknowledged.
     submit(plan) {
+      if (disposed) return Promise.resolve();
       latest = sanitizePlan(plan);
       failed = false;
       return start();
@@ -88,10 +100,21 @@ export function createPlanWriter({ save, acknowledged = {}, onStatus = () => {} 
     // shouldn't cause an upload by itself: if nothing was pending, just treat
     // the cleaned plan as the baseline. It reaches the server with the next real edit.
     rebase(prev, next) {
-      if (!busy && same(prev, acked)) {
+      if (!busy && ackedKnown && same(prev, acked)) {
         acked = sanitizePlan(next);
         latest = acked;
       }
+    },
+    isFailed: () => failed,
+    // The plan the player last asked for (what a failed save was trying to store).
+    draft: () => latest,
+    // Lets a remounted sheet receive status updates from a writer it inherited.
+    setOnStatus(fn) { notify = fn; },
+    // Stops sending: used when the signed-in player changes. A request already
+    // on the wire can't be recalled, but nothing queued behind it is sent.
+    dispose() {
+      disposed = true;
+      latest = acked;
     },
     // Resolves once every queued save has finished.
     idle: () => (busy ? current : Promise.resolve()),
