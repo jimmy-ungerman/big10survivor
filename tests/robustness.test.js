@@ -6,7 +6,7 @@ import { notFound, errorHandler } from '../src/middleware/errors.js';
 import { createApp } from '../src/app.js';
 import { createShutdown } from '../src/lifecycle.js';
 import { updateScores } from '../src/jobs/scoreUpdater.js';
-import { fetchWeek, getFullSchedule } from '../src/services/espn.js';
+import { fetchWeek, getFullSchedule, fetchLiveScores } from '../src/services/espn.js';
 import { seedSchedule } from '../src/services/schedule.js';
 import { createAdminRouter } from '../src/routes/admin.js';
 
@@ -180,6 +180,24 @@ describe('ESPN client', () => {
     assert.equal(h.calls, 2);
     assert.equal(warn.mock.calls.length, 1);
     warn.mock.restore();
+  });
+
+  test('the live-score poll gives up at the first failed week instead of waiting out fifteen', async () => {
+    const warn = mock.method(console, 'warn', () => {});
+    const h = http(failing(503));
+    assert.deepEqual(await fetchLiveScores(['1'], 2027, { http: h, retryDelayMs: 0 }), []);
+    assert.equal(h.calls, 2); // week 1 and its single retry, nothing for weeks 2-15
+    assert.equal(warn.mock.calls.length, 1);
+    warn.mock.restore();
+  });
+
+  test('the live-score poll still walks the weeks until it has found every game', async () => {
+    const event = id => ({ id, date: '2030-09-01T16:00Z', status: { type: { state: 'in' } }, competitions: [{ competitors: [
+      { homeAway: 'home', score: '7', team: { displayName: 'Michigan Wolverines', abbreviation: 'M' } },
+      { homeAway: 'away', score: '3', team: { displayName: 'Purdue Boilermakers', abbreviation: 'P' } }] }] });
+    const h = async url => ok(/week=2&/.test(url) ? [event('A')] : /week=3&/.test(url) ? [event('B')] : []);
+    const found = await fetchLiveScores(['A', 'B'], 2027, { http: h, retryDelayMs: 0 });
+    assert.deepEqual(found.map(g => g.espnId).sort(), ['A', 'B']);
   });
 
   test('getFullSchedule names the weeks that failed to load', async () => {

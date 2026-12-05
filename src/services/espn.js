@@ -112,13 +112,13 @@ export async function getFullSchedule(year, maxWeek = REGULAR_SEASON_WEEKS, fetc
   return { season: year, schedule, failedWeeks };
 }
 
-export async function fetchLiveScores(espnIds, year) {
+export async function fetchLiveScores(espnIds, year, fetchOptions) {
   if (!espnIds || espnIds.length === 0) return [];
 
   const results = [];
   // Walk the season's weeks until all of the IDs are found
   for (let week = 1; week <= 15; week++) {
-    const { events, ok } = await fetchWeek(year, week);
+    const { events, ok } = await fetchWeek(year, week, fetchOptions);
     // ESPN is unreachable: stop rather than wait out 15 more timeouts, and try again next tick.
     if (!ok) break;
     for (const event of events) {
