@@ -98,20 +98,31 @@ describe('transactions', () => {
     assert.deepEqual(rows(), [5]);
   });
 
+  test('nested: an inner transaction that succeeds is kept when the outer one commits', () => {
+    const inner = transaction(() => {
+      query('INSERT INTO tx_t VALUES (1)');
+      return transaction(() => { query('INSERT INTO tx_t VALUES (2)'); return 'inner result'; });
+    });
+    assert.equal(inner, 'inner result');
+    assert.deepEqual(rows(), [1, 2]);
+  });
+
   test('nested: an inner failure the outer one catches only undoes the inner work', () => {
+    let caught;
     transaction(() => {
       query('INSERT INTO tx_t VALUES (1)');
-      try { transaction(() => { query('INSERT INTO tx_t VALUES (2)'); throw new Error('inner'); }); } catch {}
+      try { transaction(() => { query('INSERT INTO tx_t VALUES (2)'); throw new Error('inner'); }); } catch (err) { caught = err; }
       query('INSERT INTO tx_t VALUES (3)');
     });
-    assert.deepEqual(rows(), [1, 3]);
+    assert.equal(caught?.message, 'inner');   // the inner function's own error, not a failure to start it
+    assert.deepEqual(rows(), [1, 3]);         // 2 was undone; 1 and 3 were kept
   });
 
   test('nested: an outer failure undoes the inner work too', () => {
     assert.throws(() => transaction(() => {
       transaction(() => query('INSERT INTO tx_t VALUES (1)'));
       throw new Error('outer');
-    }));
+    }), /^Error: outer$/);
     assert.deepEqual(rows(), []);
   });
 
