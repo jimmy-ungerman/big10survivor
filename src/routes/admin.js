@@ -199,7 +199,8 @@ router.post('/users/:id/reset-password', requireAdmin, async (req, res) => {
 
   const passwordHash = await bcrypt.hash(tempPassword, 10);
   query(
-    'UPDATE users SET password_hash = $1, must_change_password = 1 WHERE id = $2',
+    // Bumping token_version also ends any session the old password was used for.
+    'UPDATE users SET password_hash = $1, must_change_password = 1, token_version = token_version + 1 WHERE id = $2',
     [passwordHash, id]
   );
 

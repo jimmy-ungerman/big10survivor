@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../App.jsx';
 import { api } from '../api/index.js';
+import { MIN_PASSWORD_LENGTH } from '../../../shared/passwordPolicy.js';
 
 export default function RegisterPage() {
   const { register } = useAuth();
@@ -28,8 +29,8 @@ export default function RegisterPage() {
       return;
     }
 
-    if (password.length < 4) {
-      setError('Password must be at least 4 characters');
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
       return;
     }
 

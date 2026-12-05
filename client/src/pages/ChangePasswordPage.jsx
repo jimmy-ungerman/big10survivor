@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../App.jsx';
 import { api } from '../api/index.js';
+import { MIN_PASSWORD_LENGTH } from '../../../shared/passwordPolicy.js';
 
 export default function ChangePasswordPage() {
   const { user, setUser, logout } = useAuth();
@@ -19,8 +20,8 @@ export default function ChangePasswordPage() {
       setError('Passwords do not match');
       return;
     }
-    if (password.length < 4) {
-      setError('Password must be at least 4 characters');
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
       return;
     }
 

@@ -53,6 +53,7 @@ export function initDb() {
   try { db.exec('ALTER TABLE users ADD COLUMN is_paid INTEGER DEFAULT 0'); } catch {}
   try { db.exec('ALTER TABLE users ADD COLUMN full_name TEXT'); } catch {}
   try { db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER DEFAULT 0'); } catch {}
+  try { db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0'); } catch {}
   try { db.exec('ALTER TABLE games ADD COLUMN home_rank INTEGER'); } catch {}
   try { db.exec('ALTER TABLE games ADD COLUMN away_rank INTEGER'); } catch {}
   try {
