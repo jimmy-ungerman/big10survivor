@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { api } from '../api/index.js';
 import { BIG_TEN_TEAMS, normalizeBigTenName } from '../../../shared/bigTenTeams.js';
+import { resolveInitialPlan, needsSave } from '../lib/planSync.js';
 
 const TEAM_ABBR = {
   'Illinois': 'ILL', 'Indiana': 'IND', 'Iowa': 'IOWA', 'Maryland': 'MD',
@@ -16,6 +17,12 @@ export default function PlanningSheet() {
   const [scheduleData, setScheduleData] = useState(null);
   const [actualPicks, setActualPicks] = useState([]);
   const [planData, setPlanData] = useState({});
+  const [planLoaded, setPlanLoaded] = useState(false);
+  const [syncOffline, setSyncOffline] = useState(false);
+
+  // What the server is known to hold, and whether edits may be uploaded (see
+  // lib/planSync.js). A ref: it never drives rendering, only the save effect.
+  const syncRef = useRef({ syncedPlan: null, syncEnabled: false });
 
   useEffect(() => {
     async function load() {
@@ -24,32 +31,32 @@ export default function PlanningSheet() {
         const schedResult = await api.getSchedule();
         const picksResult = await api.getMySeasonPicks(schedResult.season);
 
-        setScheduleData(schedResult);
-        setActualPicks(picksResult.picks || []);
-
-        // The server copy is authoritative going forward — the auto-picker
-        // cron reads planned picks from there, not from localStorage, so it
-        // can submit them even if this tab never loads. localStorage is kept
-        // only as a fallback: a plan made before this existed gets migrated
-        // up the first time it's seen here.
-        let serverPlan = {};
+        // The server copy is authoritative — the auto-picker cron reads planned
+        // picks from there, not from localStorage. localStorage is only a
+        // fallback, and a one-time source for plans made before server sync.
+        let serverPlan;
+        let serverOk = true;
         try {
-          const planResult = await api.getPlan(schedResult.season);
-          serverPlan = planResult.planData || {};
-        } catch {}
+          serverPlan = (await api.getPlan(schedResult.season)).planData;
+        } catch {
+          serverOk = false;
+        }
 
         let localPlan = {};
-        const stored = localStorage.getItem(`big10survivor-plan-${schedResult.season}`);
-        if (stored) {
-          try { localPlan = JSON.parse(stored); } catch {}
-        }
+        try {
+          localPlan = JSON.parse(localStorage.getItem(`big10survivor-plan-${schedResult.season}`) || 'null');
+        } catch {}
 
-        if (Object.keys(serverPlan).length > 0) {
-          setPlanData(serverPlan);
-        } else if (Object.keys(localPlan).length > 0) {
-          setPlanData(localPlan);
-          api.savePlan(schedResult.season, localPlan).catch(() => {});
-        }
+        const initial = resolveInitialPlan({ serverPlan, serverOk, localPlan });
+        syncRef.current = { syncedPlan: initial.syncedPlan, syncEnabled: initial.syncEnabled };
+
+        // Set together (after the plan is resolved) so the save effect below can
+        // never run against a sheet whose plan hasn't loaded yet.
+        setScheduleData(schedResult);
+        setActualPicks(picksResult.picks || []);
+        setPlanData(initial.planData);
+        setSyncOffline(!serverOk);
+        setPlanLoaded(true);
       } catch (err) {
         setError(err.message);
       } finally {
@@ -60,12 +67,19 @@ export default function PlanningSheet() {
   }, []);
 
   useEffect(() => {
-    if (!scheduleData) return;
-    localStorage.setItem(`big10survivor-plan-${scheduleData.season}`, JSON.stringify(planData));
-    // Best-effort — if this fails, the next edit (or the next page load's
-    // migration check) will retry with the latest state anyway.
-    api.savePlan(scheduleData.season, planData).catch(() => {});
-  }, [planData, scheduleData]);
+    if (!planLoaded || !scheduleData) return;
+    try {
+      localStorage.setItem(`big10survivor-plan-${scheduleData.season}`, JSON.stringify(planData));
+    } catch {}
+    // Only real edits are uploaded — never the freshly loaded plan, and never
+    // when the server couldn't be read (a save replaces the whole plan).
+    if (!needsSave({ planData, ...syncRef.current })) return;
+    const sent = planData;
+    // Best-effort: if it fails, the next edit uploads the latest plan anyway.
+    api.savePlan(scheduleData.season, sent)
+      .then(() => { syncRef.current.syncedPlan = sent; })
+      .catch(() => {});
+  }, [planData, scheduleData, planLoaded]);
 
   // week -> team -> { opponentAbbr, isHome, game }
   const scheduleMap = useMemo(() => {
@@ -210,6 +224,12 @@ export default function PlanningSheet() {
 
   return (
     <div>
+      {syncOffline && (
+        <div className="mb-3 text-xs text-amber-400 bg-amber-950/30 border border-amber-800 rounded px-3 py-1.5">
+          Couldn't reach the server, so your plan is saved on this device only and won't auto-submit.
+          Reload to reconnect.
+        </div>
+      )}
       <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
         <div>
           <h2 className="text-base font-semibold text-white">Season Plan — {scheduleData.season}</h2>
