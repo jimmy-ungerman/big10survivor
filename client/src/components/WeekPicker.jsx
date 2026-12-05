@@ -77,7 +77,7 @@ export default function WeekPicker() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [warning, setWarning] = useState('');
+  const [doublePlan, setDoublePlan] = useState(null);
   const [showRemainingTeams, setShowRemainingTeams] = useState(false);
   const [splitData, setSplitData] = useState(null);
   const [votingInProgress, setVotingInProgress] = useState(false);
@@ -110,6 +110,7 @@ export default function WeekPicker() {
         ]);
         setUsedTeams(teamsData.usedTeams || []);
         setRemainingTeams(teamsData.remainingTeams || []);
+        setDoublePlan(teamsData.doublePlan || null);
 
         const weekCounts = {};
         for (const p of (seasonPicksData.picks || [])) {
@@ -131,10 +132,8 @@ export default function WeekPicker() {
   const handlePick = async (gameId, pickedTeam) => {
     if (!canPlay) return;
     setSubmitting(true);
-    setWarning('');
     try {
-      const data = await api.submitPick(gameId, pickedTeam);
-      if (data.warning) setWarning(data.warning);
+      await api.submitPick(gameId, pickedTeam);
       await loadData();
     } catch (err) {
       setError(err.message || 'Failed to submit pick');
@@ -182,11 +181,8 @@ export default function WeekPicker() {
     myPicksByGameId[pick.game_id] = pick;
   }
 
-  const TOTAL_WEEKS = 13;
-  const weeksRemaining = week ? TOTAL_WEEKS - week : 0;
   const teamsRemaining = remainingTeams.length;
   const doublePickWeeksNeeded = Math.max(0, 5 - doublePickWeeksUsed);
-  const needsDoublePick = doublePickWeeksNeeded > 0 && teamsRemaining <= weeksRemaining && weeksRemaining > 0;
   const atDoubleCap = doublePickWeeksUsed >= 5 && myPicks.length >= 1;
 
   return (
@@ -294,9 +290,9 @@ export default function WeekPicker() {
       )}
 
       {/* Warning banner */}
-      {(warning || needsDoublePick) && canPlay && (
+      {doublePlan?.message && canPlay && (
         <div className="bg-amber-950/50 border border-amber-700 rounded-xl p-4 text-amber-300 text-sm">
-          {warning || `You only have ${teamsRemaining} teams remaining for ${weeksRemaining} weeks. You must double-pick every remaining week!`}
+          {doublePlan.message}
         </div>
       )}
 

@@ -291,9 +291,9 @@ export default function Leaderboard() {
           </div>
         </div>
 
-        {player.needsDoublePick && !player.isEliminated && !seasonOver && (
+        {player.doublePlan?.message && !player.isEliminated && !seasonOver && (
           <div className="mt-2 text-xs text-amber-400 bg-amber-950/30 border border-amber-800 rounded px-3 py-1.5">
-            Must double-pick every remaining week
+            {player.doublePlan.message}
           </div>
         )}
       </div>

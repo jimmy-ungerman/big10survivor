@@ -2,9 +2,7 @@ import { query } from '../db/index.js';
 import { isBigTenTeam, normalizeBigTenName } from './espn.js';
 import { currentSeason, getEntry, isSeasonOver } from './season.js';
 import { getCurrentWeek } from './schedule.js';
-
-const TOTAL_BIG_TEN_TEAMS = 18;
-const TOTAL_WEEKS = 13;
+import { MAX_DOUBLE_WEEKS, doublePickPlan, pickCountsByWeek } from './doublePickPlan.js';
 
 export class PickError extends Error {
   constructor(status, message) {
@@ -112,7 +110,7 @@ export function submitPick({ userId, gameId, pickedTeam }) {
        HAVING COUNT(*) >= 2`,
       [userId, game.season]
     );
-    if (doubleWeeks.length >= 5) {
+    if (doubleWeeks.length >= MAX_DOUBLE_WEEKS) {
       throw new PickError(400, 'You have already used all 5 double-pick weeks this season');
     }
   }
@@ -132,35 +130,10 @@ export function submitPick({ userId, gameId, pickedTeam }) {
     [result.lastInsertRowid]
   );
 
-  // Check if we need to warn about running low on teams
-  const { rows: allSeasonPicks } = query(
-    `SELECT DISTINCT
-       CASE WHEN p.picked_team = 'home' THEN g.home_team ELSE g.away_team END as team
-     FROM picks p
-     JOIN games g ON p.game_id = g.id
-     WHERE p.user_id = $1 AND p.season = $2`,
-    [userId, game.season]
-  );
-
-  const teamsUsed = allSeasonPicks.length;
-  const teamsRemaining = TOTAL_BIG_TEN_TEAMS - teamsUsed;
-
-  const currentWeek = game.week_number;
-  const weeksRemaining = TOTAL_WEEKS - currentWeek;
-
-  const { rows: seasonDoubleWeeks } = query(
-    `SELECT week_number FROM picks
-     WHERE user_id = $1 AND season = $2
-     GROUP BY week_number
-     HAVING COUNT(*) >= 2`,
-    [userId, game.season]
-  );
-  const doublePickWeeksUsed = seasonDoubleWeeks.length;
-
-  let warning = null;
-  if (doublePickWeeksUsed < 5 && teamsRemaining <= weeksRemaining && weeksRemaining > 0) {
-    warning = `Warning: You only have ${teamsRemaining} teams remaining for ${weeksRemaining} weeks. You must double-pick every remaining week.`;
-  }
+  const { message: warning } = doublePickPlan({
+    week: game.week_number,
+    picksByWeek: pickCountsByWeek(userId, game.season),
+  });
 
   const pick = newPick[0];
   return {

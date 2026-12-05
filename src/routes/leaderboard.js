@@ -5,11 +5,9 @@ import { normalizeBigTenName, BIG_TEN_TEAMS } from '../services/espn.js';
 import { currentSeason as getSeason, getCurrentWeek } from '../services/schedule.js';
 import { getSeasonState, getWinnerIds } from '../services/season.js';
 import { isPickVisible } from '../services/pickVisibility.js';
+import { doublePickPlan } from '../services/doublePickPlan.js';
 
 const router = Router();
-
-const TOTAL_BIG_TEN_TEAMS = 18;
-const TOTAL_WEEKS = 13;
 
 router.get('/', requireAuth, (req, res) => {
   // Current week/season — derived from the DB (see services/schedule.js)
@@ -101,9 +99,10 @@ router.get('/', requireAuth, (req, res) => {
     }
 
     const remainingTeams = BIG_TEN_TEAMS.filter(t => !usedTeams.includes(t));
-    const weeksRemaining = TOTAL_WEEKS - currentWeek;
-    const doublePickWeeksUsed = Object.values(weekGroups).filter(picks => picks.length >= 2).length;
-    const needsDoublePick = doublePickWeeksUsed < 5 && remainingTeams.length <= weeksRemaining && weeksRemaining > 0;
+    const doublePlan = doublePickPlan({
+      week: currentWeek,
+      picksByWeek: Object.fromEntries(Object.entries(weekGroups).map(([w, picks]) => [w, picks.length])),
+    });
 
     // For eliminated players, find the losing picks from their eliminated week
     const eliminationPicks = user.is_eliminated === 1
@@ -139,7 +138,7 @@ router.get('/', requireAuth, (req, res) => {
       teamHistory,
       remainingTeams,
       teamsRemaining: remainingTeams.length,
-      needsDoublePick,
+      doublePlan,
     };
   });
 
