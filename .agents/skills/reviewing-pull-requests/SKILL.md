@@ -42,7 +42,7 @@ Report only problems that would break real behavior for the pool's players or th
 ## Commits and release
 
 - Releases run through semantic-release from commit messages. A `fix:` or `perf:` commit releases a patch, `feat:` a minor, and `chore(deps):` a patch. Flag a PR whose type does not match what it changes, for example a bug fix titled `chore:` that would ship no release.
-- Only changes under `src/**`, `client/**`, `shared/**`, `package.json`, `package-lock.json` and `Dockerfile` trigger a real release.
+- Only changes under `src/**`, `client/**`, `shared/**`, `package.json`, `package-lock.json`, `Dockerfile` and `docker/**` trigger a real release (the `paths` filter on release.yaml, mirrored by the preview job in ci.yaml).
 - Changes to `.releaserc.json` and to the release or CI workflows need extra care: a mistake can stop releases without any error. Do not "tidy" the `chore` release rule or the release-notes type list.
 
 ## Dependency PRs (Renovate)
