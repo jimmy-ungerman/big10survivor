@@ -107,7 +107,6 @@ echo "ok   app runs as uid 1000"
 
 check "health" 200 /api/health
 check "registration status" 200 /api/auth/registration-status
-check "public games" 200 /api/games
 check "frontend bundle is served" 200 /
 check "unknown API path is a 404, not the SPA" 404 /api/nope
 check "auth is enforced" 401 /api/leaderboard
@@ -124,21 +123,36 @@ if [[ -n "${SMOKE_DB:-}" ]]; then
   [[ "$want_users" -gt 0 && "$have_users" == "$want_users" ]] \
     || fail "app sees $have_users users, snapshot has $want_users (a snapshot with no users, or the copy was not seeded)"
   echo "ok   app is running on the seeded database ($have_users users)"
-  seed_admin=0
+  # Served from the database, so only checked where games already exist. On an empty database
+  # this route waits on an ESPN seed, which would make the run depend on ESPN.
+  check "public games" 200 /api/games
+  # Sign a session for an admin with the app's own signSession (the payload includes the
+  # account's token_version, so it is not worth re-implementing here).
+  token="$(docker exec "$name" node --input-type=module -e \
+    "import {DatabaseSync} from 'node:sqlite'; import {signSession} from '/app/src/services/session.js';
+     const u=new DatabaseSync(process.env.DB_PATH).prepare('SELECT * FROM users WHERE is_admin=1 ORDER BY id LIMIT 1').get();
+     console.log(signSession(u))")"
 else
-  # Empty database. Registering is not an option: sign-ups close with the season and its
-  # schedule, so whether the first one is allowed depends on today's date. Insert an admin
-  # directly instead.
-  seed_admin=1
+  # Empty database. POST /api/auth/register is not usable here: sign-ups close with the season,
+  # and whether that has happened depends on today's date. So create the account the way
+  # register does (createUser and addEntry in one transaction, so the player is in the pool
+  # and the leaderboard has a row), then sign in over HTTP with its real password, which
+  # exercises bcrypt, the login route and the session cookie.
+  docker exec "$name" node --input-type=module -e \
+    "import bcrypt from 'bcryptjs';
+     import {transaction} from '/app/src/db/index.js';
+     import {createUser} from '/app/src/services/accounts.js';
+     import {addEntry, getSeasonState} from '/app/src/services/season.js';
+     const passwordHash = await bcrypt.hash('smoke-test-password-1', 10);
+     transaction(() => { const id = createUser({username:'smoke', passwordHash, fullName:'Smoke Test', isAdmin:true}); addEntry(id, getSeasonState().year); });" \
+    || fail "could not create the smoke admin account"
+  headers="$(curl -fsS -D - -o /dev/null -X POST "$base/api/auth/login" \
+    -H 'Content-Type: application/json' \
+    -d '{"username":"smoke","password":"smoke-test-password-1"}')" || fail "POST /api/auth/login failed"
+  echo "ok   login with a real password"
+  token="$(sed -n 's/^[Ss]et-[Cc]ookie: token=\([^;]*\).*/\1/p' <<<"$headers" | tr -d '\r')"
 fi
-# Sign a session for an admin with the app's own signSession (the payload includes the
-# account's token_version, so it is not worth re-implementing here).
-token="$(docker exec -e SEED_ADMIN="$seed_admin" "$name" node --input-type=module -e \
-  "import {DatabaseSync} from 'node:sqlite'; import {signSession} from '/app/src/services/session.js';
-   const db=new DatabaseSync(process.env.DB_PATH);
-   if (process.env.SEED_ADMIN==='1') db.prepare(\"INSERT INTO users (username, password_hash, full_name, is_admin) VALUES ('smoke','unused','Smoke Test',1)\").run();
-   console.log(signSession(db.prepare('SELECT * FROM users WHERE is_admin=1 ORDER BY id LIMIT 1').get()))")"
-[[ -n "$token" ]] || fail "could not sign a session for an admin"
+[[ -n "$token" ]] || fail "could not get a session token for an admin"
 # Several routes require ?season=. Use the newest season that has picks, else the newest season.
 season="$(docker exec "$name" node -e \
   "const {DatabaseSync}=require('node:sqlite');console.log(new DatabaseSync(process.env.DB_PATH).prepare('SELECT COALESCE((SELECT MAX(season) FROM picks),(SELECT MAX(year) FROM seasons)) s').get().s)")"
@@ -170,6 +184,8 @@ if [[ -n "${SMOKE_DB:-}" ]]; then
   docker cp "$name:/app/data/big10survivor.db" "$out/big10survivor.db"
   # Migrations may still sit in the WAL; without it the check would read the pre-migration file.
   docker cp "$name:/app/data/big10survivor.db-wal" "$out/big10survivor.db-wal" 2>/dev/null || true
+  # Replay the WAL into the main file first so the check judges the committed state.
+  sqlite3 "$out/big10survivor.db" 'PRAGMA wal_checkpoint(TRUNCATE)' >/dev/null
   [[ "$(sqlite3 "$out/big10survivor.db" 'PRAGMA integrity_check')" == "ok" ]] \
     || { rm -rf "$out"; fail "database copy failed integrity_check after migration"; }
   rm -rf "$out"

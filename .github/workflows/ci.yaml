@@ -53,14 +53,14 @@ jobs:
       # Boots the built image and hits the health check, the SPA and authenticated routes.
       # Catches what unit tests cannot: a Dockerfile COPY that misses a file, a broken
       # entrypoint, a probe path that moved, a migration that fails on boot.
-      - name: Smoke test (as deployed: root entrypoint drops to node)
+      - name: Smoke test (as deployed, root entrypoint drops to node)
         run: scripts/smoke.sh
         env:
           SMOKE_IMAGE: big10survivor:smoke
 
       # The entrypoint also supports a non-root start with a read-only filesystem, which is
       # what a Kubernetes securityContext would do. Keep that path working.
-      - name: Smoke test (hardened: uid 1000, read-only, no capabilities)
+      - name: Smoke test (hardened, uid 1000, read-only, no capabilities)
         run: scripts/smoke.sh
         env:
           SMOKE_IMAGE: big10survivor:smoke
