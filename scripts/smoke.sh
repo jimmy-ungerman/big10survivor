@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# Boot the production image the way the cluster does and check that it comes up healthy.
+#
+#   scripts/smoke.sh                  build the image, run it on an empty database
+#   SMOKE_DB=path/to/big10survivor.db scripts/smoke.sh
+#                                     run it on a copy of that database (migrations, real rows)
+#   SMOKE_IMAGE=ghcr.io/... scripts/smoke.sh
+#                                     test an already-built image instead of building one
+#   SMOKE_HARDENED=1 scripts/smoke.sh
+#                                     run as uid 1000 with a read-only root filesystem and no
+#                                     capabilities, skipping the root entrypoint (what a
+#                                     Kubernetes securityContext would do)
+#
+# The default run is the deployed one: the container starts as root, docker/entrypoint.sh
+# takes ownership of /app/data and drops to the `node` user with su-exec.
+#
+# Unit tests import src/ directly, so they never see a Dockerfile that forgot to COPY a file,
+# an entrypoint that breaks, or a migration that fails on real data. This does.
+#
+# Needs docker, curl and openssl. SMOKE_DB runs also need the sqlite3 CLI on the host (it is
+# preinstalled on macOS and on GitHub's ubuntu runners).
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+image="${SMOKE_IMAGE:-big10survivor:smoke}"
+name="big10survivor-smoke-$$"
+port="${SMOKE_PORT:-3102}"
+secret="$(openssl rand -hex 24)"
+vol="$name-data"
+base="http://127.0.0.1:${port}"
+
+cleanup() {
+  docker rm -f "$name" "$name-seed" >/dev/null 2>&1 || true
+  docker volume rm "$vol" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+fail() {
+  echo "FAIL: $*" >&2
+  echo "--- container logs ---" >&2
+  docker logs "$name" >&2 2>&1 || true
+  exit 1
+}
+
+if [[ -z "${SMOKE_IMAGE:-}" ]]; then
+  docker build -q -t "$image" . >/dev/null
+fi
+
+docker volume create "$vol" >/dev/null
+
+# The app migrates any database it opens, so it only ever sees a copy. The copy goes in with
+# `docker cp`, not a bind mount: Docker Desktop on macOS does not share temp dirs like
+# /var/folders, and a bind mount of one is an empty directory the app quietly fills with a
+# brand-new database, so the run would test nothing.
+if [[ -n "${SMOKE_DB:-}" ]]; then
+  docker create --name "$name-seed" -v "$vol:/app/data" "$image" >/dev/null
+  docker cp "$SMOKE_DB" "$name-seed:/app/data/big10survivor.db"
+  [[ -f "${SMOKE_DB}-wal" ]] && docker cp "${SMOKE_DB}-wal" "$name-seed:/app/data/big10survivor.db-wal"
+  docker rm "$name-seed" >/dev/null
+fi
+
+run_args=()
+if [[ -n "${SMOKE_HARDENED:-}" ]]; then
+  # The entrypoint leaves ownership alone for a non-root user, so the volume must already
+  # belong to it: root:1000 with the setgid bit and files owned by uid 1000, like the live PVC.
+  docker run --rm --user 0 -v "$vol:/app/data" --entrypoint sh "$image" -c \
+    'chown 0:1000 /app/data && chmod 2775 /app/data && find /app/data -mindepth 1 -exec chown 1000:1000 {} +'
+  # Only /app/data is writable, so anything that writes elsewhere fails here and not in the pod.
+  run_args+=(--user 1000:1000 --read-only --cap-drop ALL --security-opt no-new-privileges)
+fi
+
+# NODE_ENV=production and PORT come from the image, so a missing or placeholder JWT_SECRET
+# fails the boot here exactly as it would in the cluster. TRUST_PROXY and LOGIN_LIMIT_BY mirror
+# the HelmRelease.
+docker run -d --name "$name" \
+  ${run_args[@]+"${run_args[@]}"} \
+  -p "127.0.0.1:${port}:3002" \
+  -v "$vol:/app/data" \
+  -e JWT_SECRET="$secret" \
+  -e CORS_ORIGIN="$base" \
+  -e TRUST_PROXY=10.42.0.0/16 \
+  -e LOGIN_LIMIT_BY=username \
+  "$image" >/dev/null || fail "docker could not start the container (a broken or non-executable entrypoint fails here)"
+
+# The same endpoint as the image's HEALTHCHECK.
+ready=""
+for _ in $(seq 1 60); do
+  [[ "$(docker inspect -f '{{.State.Running}}' "$name")" == "true" ]] || fail "container exited during boot"
+  if curl -fsS "$base/api/health" >/dev/null 2>&1; then ready=1; break; fi
+  sleep 1
+done
+[[ -n "$ready" ]] || fail "/api/health never returned 200"
+
+check() { # check <description> <expected status> <path> [curl args...]
+  local desc="$1" want="$2" path="$3"; shift 3
+  local got
+  got="$(curl -s -o /dev/null -w '%{http_code}' "$@" "$base$path")"
+  [[ "$got" == "$want" ]] || fail "$desc: GET $path returned $got, wanted $want"
+  echo "ok   $desc"
+}
+
+# The entrypoint should have left the app running as `node`, never root.
+app_uid="$(docker exec "$name" sh -c 'cat /proc/1/status | sed -n "s/^Uid:[[:space:]]*\([0-9]*\).*/\1/p"')"
+[[ "$app_uid" == "1000" ]] || fail "the app runs as uid $app_uid, wanted 1000 (node)"
+echo "ok   app runs as uid 1000"
+
+check "health" 200 /api/health
+check "registration status" 200 /api/auth/registration-status
+check "public games" 200 /api/games
+check "frontend bundle is served" 200 /
+check "unknown API path is a 404, not the SPA" 404 /api/nope
+check "auth is enforced" 401 /api/leaderboard
+
+curl -fsS "$base/" | grep -q '<div id="root"' || fail "/ did not return the built index.html"
+
+# Authenticated reads, so a broken query or schema surfaces too.
+if [[ -n "${SMOKE_DB:-}" ]]; then
+  # Real database: its users already exist. First prove the app is on the copy we seeded and
+  # not a fresh empty file.
+  want_users="$(sqlite3 "$SMOKE_DB" 'SELECT COUNT(*) FROM users')"
+  have_users="$(docker exec "$name" node -e \
+    "const {DatabaseSync}=require('node:sqlite');console.log(new DatabaseSync(process.env.DB_PATH).prepare('SELECT COUNT(*) c FROM users').get().c)")"
+  [[ "$want_users" -gt 0 && "$have_users" == "$want_users" ]] \
+    || fail "app sees $have_users users, snapshot has $want_users (a snapshot with no users, or the copy was not seeded)"
+  echo "ok   app is running on the seeded database ($have_users users)"
+  seed_admin=0
+else
+  # Empty database. Registering is not an option: sign-ups close with the season and its
+  # schedule, so whether the first one is allowed depends on today's date. Insert an admin
+  # directly instead.
+  seed_admin=1
+fi
+# Sign a session for an admin with the app's own signSession (the payload includes the
+# account's token_version, so it is not worth re-implementing here).
+token="$(docker exec -e SEED_ADMIN="$seed_admin" "$name" node --input-type=module -e \
+  "import {DatabaseSync} from 'node:sqlite'; import {signSession} from '/app/src/services/session.js';
+   const db=new DatabaseSync(process.env.DB_PATH);
+   if (process.env.SEED_ADMIN==='1') db.prepare(\"INSERT INTO users (username, password_hash, full_name, is_admin) VALUES ('smoke','unused','Smoke Test',1)\").run();
+   console.log(signSession(db.prepare('SELECT * FROM users WHERE is_admin=1 ORDER BY id LIMIT 1').get()))")"
+[[ -n "$token" ]] || fail "could not sign a session for an admin"
+# Several routes require ?season=. Use the newest season that has picks, else the newest season.
+season="$(docker exec "$name" node -e \
+  "const {DatabaseSync}=require('node:sqlite');console.log(new DatabaseSync(process.env.DB_PATH).prepare('SELECT COALESCE((SELECT MAX(season) FROM picks),(SELECT MAX(year) FROM seasons)) s').get().s)")"
+[[ "$season" =~ ^[0-9]{4}$ ]] || fail "could not work out the current season (got '$season')"
+# Sent by hand: the cookie is Secure in production and curl's jar would withhold it over http.
+auth=(-H "Cookie: token=$token")
+check "authenticated /api/auth/me" 200 /api/auth/me "${auth[@]}"
+check "authenticated /api/leaderboard" 200 /api/leaderboard "${auth[@]}"
+check "authenticated /api/split" 200 /api/split "${auth[@]}"
+check "authenticated /api/plan" 200 "/api/plan?season=$season" "${auth[@]}"
+check "authenticated /api/picks/my-season" 200 "/api/picks/my-season?season=$season" "${auth[@]}"
+check "authenticated /api/picks/my-teams" 200 "/api/picks/my-teams?season=$season" "${auth[@]}"
+# These read tables and columns added by startup migrations (voided_picks, season_entries,
+# users.token_version), so a migration that stopped running fails here.
+check "authenticated /api/picks (voided picks)" 200 /api/picks "${auth[@]}"
+check "admin /api/admin/missing-picks (season entries)" 200 /api/admin/missing-picks "${auth[@]}"
+check "admin /api/admin/not-joined" 200 /api/admin/not-joined "${auth[@]}"
+
+# Still serving after all of that, and nothing crashed on the way.
+[[ "$(docker inspect -f '{{.State.Running}}' "$name")" == "true" ]] || fail "container died during the checks"
+if docker logs "$name" 2>&1 | grep -Eq 'Server failed to start|Uncaught exception|EROFS|EACCES'; then
+  fail "container logged a fatal error"
+fi
+
+if [[ -n "${SMOKE_DB:-}" ]]; then
+  # Stop first so the WAL is checkpointed, then pull the migrated copy back out and check it.
+  out="$(mktemp -d)"
+  docker stop "$name" >/dev/null
+  docker cp "$name:/app/data/big10survivor.db" "$out/big10survivor.db"
+  # Migrations may still sit in the WAL; without it the check would read the pre-migration file.
+  docker cp "$name:/app/data/big10survivor.db-wal" "$out/big10survivor.db-wal" 2>/dev/null || true
+  [[ "$(sqlite3 "$out/big10survivor.db" 'PRAGMA integrity_check')" == "ok" ]] \
+    || { rm -rf "$out"; fail "database copy failed integrity_check after migration"; }
+  rm -rf "$out"
+  echo "ok   migrated database passes integrity_check"
+fi
+
+echo "smoke test passed ($image${SMOKE_HARDENED:+, hardened})"
