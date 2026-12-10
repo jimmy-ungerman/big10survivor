@@ -33,8 +33,11 @@ sqlite3 /tmp/prod/big10survivor.db 'PRAGMA integrity_check'
 
 ## Working on the code
 
+- **Pool rules:** the rules the code must keep (one use per team, every team used by week 13, picks lock at their own game's kickoff, no bye-week picks) and the invariants behind them are in `.agents/skills/reviewing-pull-requests/SKILL.md`. Read it before changing picks, games, seasons or eliminations.
+- **Running it locally:** `cp .env.example .env`, then `npm run dev` starts the API on `PORT` (default 3002) and Vite on `VITE_PORT` (default 5174), which proxies `/api` to the API. Neither falls back to a free port, so a second worktree running at the same time needs its own `PORT` and `VITE_PORT` in its `.env`. Orca sets these for its worktrees; elsewhere, set them yourself.
 - **Tests:** `npm test` runs the server tests (node:test), `npm run test:client` the component tests (vitest). Give any test that can hang a timeout, so it fails instead.
 - **Fixes come with tests.** Write the failing test first, then the fix. Then break the fix on purpose and confirm a test fails.
 - **Commit before breaking code on purpose.** Restoring with `git checkout -- src shared client` also throws away uncommitted real edits.
 - **Commits** use conventional types (`fix`, `feat`, `perf`, `test`, `chore`, `docs`), because semantic-release reads them to pick the version.
 - **PRs:** branch from `main` and open a PR. Jimmy merges.
+- **Review findings** (from Kritika or anyone else): check each one against real behavior, using the prod database or the live ESPN data where it matters. Fix the valid ones, say plainly which ones you skip and why, and reply on the PR.
