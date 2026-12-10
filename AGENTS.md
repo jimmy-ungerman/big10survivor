@@ -13,6 +13,28 @@
 - **Deploys** are a PR in pork3s that bumps the image tag (with its digest) in the helmrelease. Leave the merge to Jimmy. On every bump, check `TRUST_PROXY` is still set, and read the downgrade notes at the top of the helmrelease before rolling back.
 - **Don't guess about prod.** Read it from the cluster before stating it.
 
+## Reading the prod database
+
+The image has no `sqlite3`. Don't install it in the pod, and don't start a debug pod to mount the PVC: both change prod, and the `ceph-block` volume is already attached to the app's node. Stream the files out instead, then query the copy locally:
+
+```sh
+mkdir -p /tmp/prod && kubectl -n default exec big10survivor-0 -- \
+  tar cf - -C /app/data big10survivor.db big10survivor.db-wal | tar xf - -C /tmp/prod
+sqlite3 /tmp/prod/big10survivor.db 'PRAGMA integrity_check'
+```
+
+- **Take the `-wal` file too.** The app runs SQLite in WAL mode, so recent writes may exist only there; the `.db` file alone can be hours behind.
+- **The copy isn't atomic.** If `integrity_check` reports anything but `ok`, run it again.
+- **Don't write anything in the pod,** not even a backup to `/tmp`.
+
 ## Testing against real data
 
-`data/prod-snapshot.db` is a local copy of prod (gitignored). The app migrates any database it opens, so copy the snapshot and point `DB_PATH` at the copy rather than at the snapshot itself.
+`data/prod-snapshot.db` is a local copy of prod (gitignored). Refresh it with the copy above. The app migrates any database it opens, so copy the snapshot and point `DB_PATH` at the copy rather than at the snapshot itself.
+
+## Working on the code
+
+- **Tests:** `npm test` runs the server tests (node:test), `npm run test:client` the component tests (vitest). Give any test that can hang a timeout, so it fails instead.
+- **Fixes come with tests.** Write the failing test first, then the fix. Then break the fix on purpose and confirm a test fails.
+- **Commit before breaking code on purpose.** Restoring with `git checkout -- src shared client` also throws away uncommitted real edits.
+- **Commits** use conventional types (`fix`, `feat`, `perf`, `test`, `chore`, `docs`), because semantic-release reads them to pick the version.
+- **PRs:** branch from `main` and open a PR. Jimmy merges.
