@@ -19,24 +19,21 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev
 
-# su-exec drops root privileges for the app (see docker/entrypoint.sh)
-RUN apk add --no-cache su-exec
-
 # Copy built frontend and backend source
 COPY --from=builder /app/dist ./dist
 COPY src ./src
 COPY shared ./shared
 
-# The entrypoint runs the app as the unprivileged `node` user. Started as root
-# (the default), it first hands /app/data and the SQLite files to that user, so
-# volumes created by earlier root-running images keep working. If a user is set
-# at run time (`docker run --user`, a Kubernetes securityContext) that is used
-# as is, and the data volume must already be writable by it.
-COPY docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod 755 /usr/local/bin/docker-entrypoint.sh
-
-# SQLite database lives here; mount a volume to persist it.
+# SQLite database lives here; mount a volume to persist it. The directory is created and
+# owned by uid 1000 before VOLUME, so a fresh volume starts out writable by the app user.
+# A volume that already exists keeps its own ownership and must be writable by uid 1000
+# (in Kubernetes the pod's fsGroup does that).
+RUN mkdir -p /app/data && chown 1000:1000 /app/data
 VOLUME ["/app/data"]
+
+# Run as the `node` user (uid/gid 1000) in every environment, not only where the platform
+# sets a user. Numeric, so Kubernetes can verify runAsNonRoot without a securityContext.
+USER 1000:1000
 
 EXPOSE 3002
 
@@ -47,5 +44,4 @@ ENV NODE_ENV=production \
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD wget -qO- "http://127.0.0.1:${PORT:-3002}/api/health" > /dev/null || exit 1
 
-ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["node", "src/index.js"]
