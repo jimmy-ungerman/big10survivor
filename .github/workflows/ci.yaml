@@ -29,6 +29,43 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+  smoke:
+    name: Smoke test image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # Reads the layer cache the Build image job writes, so this is not a second cold build.
+      - name: Build (load into local Docker)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: big10survivor:smoke
+          cache-from: type=gha
+
+      # Boots the built image and hits the health check, the SPA and authenticated routes.
+      # Catches what unit tests cannot: a Dockerfile COPY that misses a file, a broken
+      # entrypoint, a probe path that moved, a migration that fails on boot.
+      - name: Smoke test (as deployed, root entrypoint drops to node)
+        run: scripts/smoke.sh
+        env:
+          SMOKE_IMAGE: big10survivor:smoke
+
+      # The entrypoint also supports a non-root start with a read-only filesystem, which is
+      # what a Kubernetes securityContext would do. Keep that path working.
+      - name: Smoke test (hardened, uid 1000, read-only, no capabilities)
+        run: scripts/smoke.sh
+        env:
+          SMOKE_IMAGE: big10survivor:smoke
+          SMOKE_HARDENED: "1"
+
   test:
     name: Test
     runs-on: ubuntu-latest

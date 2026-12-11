@@ -7,7 +7,9 @@
     "build": "vite build",
     "start": "NODE_ENV=production node src/index.js",
     "test": "node --test --test-timeout=30000 \"tests/**/*.test.js\"",
-    "test:client": "vitest run"
+    "test:client": "vitest run",
+    "smoke": "scripts/smoke.sh",
+    "smoke:prod": "scripts/smoke-prod.sh"
   },
   "dependencies": {
     "axios": "^1.6.0",
