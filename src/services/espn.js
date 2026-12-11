@@ -1,9 +1,12 @@
 import axios from 'axios';
 import { REGULAR_SEASON_WEEKS } from '../config.js';
 import { BIG_TEN_TEAMS, isBigTenTeam, normalizeBigTenName } from '../../shared/bigTenTeams.js';
+import { espnRequests, espnDuration } from './metricsRegistry.js';
 
 const ESPN_BASE = 'https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard';
 const BIG_TEN_GROUP_ID = '5';
+// The one ESPN endpoint this app calls; doubles as the metric label.
+const ESPN_ENDPOINT = 'scoreboard';
 
 export { BIG_TEN_TEAMS, isBigTenTeam, normalizeBigTenName };
 
@@ -83,17 +86,29 @@ const isRetryable = err => !err.response || err.response.status >= 500 || err.re
 // the same as a week with no games, so callers can tell the difference. Tries
 // twice for transient errors and always logs why it gave up.
 // `http` and `retryDelayMs` are injectable for tests.
+//
+// Every ESPN call goes through here, so request count, errors and latency are
+// recorded where the calls are made (not probed). Each attempt is counted —
+// retries are real requests — and `outcome` is ok only when ESPN returned a
+// usable scoreboard: a 200 that isn't one counts as error, the same verdict
+// fetchWeek gives its callers. The timer stops before any retry backoff, so
+// latency is the request alone.
 export async function fetchWeek(year, week, { http = (url, opts) => axios.get(url, opts), retryDelayMs = 500 } = {}) {
   const url = `${ESPN_BASE}?dates=${year}&week=${week}&seasontype=2&groups=${BIG_TEN_GROUP_ID}&limit=100`;
   let lastError;
   for (let attempt = 1; attempt <= 2; attempt++) {
+    const endTimer = espnDuration.startTimer({ endpoint: ESPN_ENDPOINT });
     try {
       const { data } = await http(url, { timeout: 10000 });
       // A 200 that isn't a scoreboard (an error object, an HTML page) must not
       // pass as "a week with no games". ESPN sends `events: []` for empty weeks.
       if (!Array.isArray(data?.events)) throw new InvalidScoreboardError('Invalid ESPN scoreboard response: expected an events array');
+      espnRequests.inc({ endpoint: ESPN_ENDPOINT, outcome: 'ok' });
+      endTimer();
       return { events: data.events, ok: true };
     } catch (err) {
+      espnRequests.inc({ endpoint: ESPN_ENDPOINT, outcome: 'error' });
+      endTimer();
       lastError = err;
       if (attempt === 1 && isRetryable(err)) await sleep(retryDelayMs);
       else break;

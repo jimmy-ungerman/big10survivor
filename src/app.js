@@ -14,6 +14,7 @@ import planRouter from './routes/plan.js';
 import seasonRouter from './routes/season.js';
 import { liveness, readiness, status } from './routes/health.js';
 import { notFound, errorHandler } from './middleware/errors.js';
+import { httpMetrics } from './middleware/httpMetrics.js';
 
 const CORS_ORIGIN = process.env.CORS_ORIGIN || 'http://localhost:5174';
 
@@ -39,6 +40,10 @@ export function createApp({ distPath } = {}) {
   // otherwise a client can choose the address it is limited as.
   const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
   if (trustProxy !== undefined) app.set('trust proxy', trustProxy);
+
+  // First, so every request is counted (including ones a later middleware rejects).
+  // Skips the health probes and never touches the metrics port (separate app).
+  app.use(httpMetrics);
 
   app.disable('x-powered-by');
   app.use((req, res, next) => {
