@@ -5,6 +5,7 @@ import { calculateResult } from '../services/results.js';
 import { currentSeason } from '../services/schedule.js';
 import { getChampion, reinstateChampion } from '../services/season.js';
 import { voidPicksOnCancelledGames } from '../services/cancelledGames.js';
+import { recordJobSuccess, recordJobFailure } from '../services/healthState.js';
 
 // The run in progress, if any. ESPN can be slow (each week it asks for can take
 // its full timeout), so a run may still be going when the next 5-minute tick
@@ -121,8 +122,10 @@ async function runUpdate({ fetchScores = fetchLiveScores, now = () => new Date()
     // The last one standing has nothing left to play for, so undo anything
     // recorded against them since they won.
     reinstateChampion(season);
+    recordJobSuccess('scores');
   } catch (err) {
     console.error('Score updater error:', err);
+    recordJobFailure('scores');
   }
 }
 

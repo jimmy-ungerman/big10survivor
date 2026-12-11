@@ -75,14 +75,14 @@ docker run -d --name "$name" \
   -e LOGIN_LIMIT_BY=username \
   "$image" >/dev/null || fail "docker could not start the container (for example a bad CMD or USER)"
 
-# The same endpoint as the image's HEALTHCHECK.
+# Same probe the kubelet uses: readiness is the SQLite SELECT 1.
 ready=""
 for _ in $(seq 1 60); do
   [[ "$(docker inspect -f '{{.State.Running}}' "$name")" == "true" ]] || fail "container exited during boot"
-  if curl -fsS "$base/api/health" >/dev/null 2>&1; then ready=1; break; fi
+  if curl -fsS "$base/readyz" >/dev/null 2>&1; then ready=1; break; fi
   sleep 1
 done
-[[ -n "$ready" ]] || fail "/api/health never returned 200"
+[[ -n "$ready" ]] || fail "/readyz never returned 200"
 
 check() { # check <description> <expected status> <path> [curl args...]
   local desc="$1" want="$2" path="$3"; shift 3
@@ -97,12 +97,19 @@ app_uid="$(docker exec "$name" sh -c 'cat /proc/1/status | sed -n "s/^Uid:[[:spa
 [[ "$app_uid" == "1000" ]] || fail "the app runs as uid $app_uid, wanted 1000 (node)"
 echo "ok   app runs as uid 1000"
 
-check "health" 200 /api/health
+check "liveness probe" 200 /healthz
+check "readiness probe" 200 /readyz
+check "image HEALTHCHECK path" 200 /api/health
+check "status" 200 /api/status
 check "registration status" 200 /api/auth/registration-status
 check "frontend bundle is served" 200 /
 check "unknown API path is a 404, not the SPA" 404 /api/nope
 check "auth is enforced" 401 /api/leaderboard
 
+# /api/status answers 200 even when degraded (an ESPN blip must not fail the build), so only
+# check its shape: the version baked into the image and a database check.
+curl -fsS "$base/api/status" | grep -Eq '"version":"[0-9]+\.[0-9]+\.[0-9]+' || fail "/api/status did not report a version"
+curl -fsS "$base/api/status" | grep -q '"database":{"ok":true}' || fail "/api/status says the database is not ok"
 curl -fsS "$base/" | grep -q '<div id="root"' || fail "/ did not return the built index.html"
 
 # Authenticated reads, so a broken query or schema surfaces too.

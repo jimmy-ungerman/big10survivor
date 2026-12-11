@@ -12,6 +12,7 @@ import adminRouter from './routes/admin.js';
 import splitRouter from './routes/split.js';
 import planRouter from './routes/plan.js';
 import seasonRouter from './routes/season.js';
+import { liveness, readiness, status } from './routes/health.js';
 import { notFound, errorHandler } from './middleware/errors.js';
 
 const CORS_ORIGIN = process.env.CORS_ORIGIN || 'http://localhost:5174';
@@ -62,6 +63,11 @@ export function createApp({ distPath } = {}) {
   app.use('/api/plan', planRouter);
   app.use('/api/season', seasonRouter);
 
+  // Kubernetes probes: liveness is cheap, readiness proves SQLite answers.
+  app.get('/healthz', liveness);
+  app.get('/readyz', readiness);
+  app.get('/api/status', status);
+  // Kept for the image's HEALTHCHECK and anything already pointed at it.
   app.get('/api/health', (req, res) => {
     res.json({ ok: true, timestamp: new Date().toISOString() });
   });

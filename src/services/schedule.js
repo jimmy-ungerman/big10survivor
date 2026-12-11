@@ -1,4 +1,5 @@
 import cron from 'node-cron';
+import { recordJobSuccess, recordJobFailure } from './healthState.js';
 import { query, transaction } from '../db/index.js';
 import { REGULAR_SEASON_WEEKS } from '../config.js';
 import { getFullSchedule } from './espn.js';
@@ -58,7 +59,12 @@ const inFlight = new Map();
 export function seedSchedule(season = currentSeason(), { fetchSchedule = getFullSchedule, strict = false } = {}) {
   const key = `${season}:${strict}`;
   if (inFlight.has(key)) return inFlight.get(key);
-  const run = runSeed(season, fetchSchedule, strict).finally(() => inFlight.delete(key));
+  const run = runSeed(season, fetchSchedule, strict)
+    .then(
+      count => { recordJobSuccess('seeding'); return count; },
+      err => { recordJobFailure('seeding'); throw err; },
+    )
+    .finally(() => inFlight.delete(key));
   inFlight.set(key, run);
   return run;
 }
