@@ -191,7 +191,10 @@ if [[ -n "${SMOKE_DB:-}" ]]; then
   # Migrations may still sit in the WAL; without it the check would read the pre-migration file.
   docker cp "$name:/app/data/big10survivor.db-wal" "$out/big10survivor.db-wal" 2>/dev/null || true
   # Replay the WAL into the main file first so the check judges the committed state.
-  sqlite3 "$out/big10survivor.db" 'PRAGMA wal_checkpoint(TRUNCATE)' >/dev/null
+  # It prints busy|log|checkpointed and exits 0 even when a reader blocked it, so read the busy flag.
+  cp_row="$(sqlite3 "$out/big10survivor.db" 'PRAGMA wal_checkpoint(TRUNCATE)')" \
+    || { rm -rf "$out"; fail "could not checkpoint the WAL into the copied database"; }
+  [[ "${cp_row%%|*}" == "0" ]] || { rm -rf "$out"; fail "the WAL checkpoint was blocked ($cp_row), so the copy was not checked"; }
   [[ "$(sqlite3 "$out/big10survivor.db" 'PRAGMA integrity_check')" == "ok" ]] \
     || { rm -rf "$out"; fail "database copy failed integrity_check after migration"; }
   rm -rf "$out"
