@@ -11,6 +11,7 @@
 - **Read only.** `kubectl get`, `describe` and `logs` are fine. Use `exec` only for commands that read (`ls`, `cat`), never ones that write.
 - **Never change the cluster directly:** no `apply`, `edit`, `patch`, `delete`, `scale` or `rollout restart`, and never write to the prod database. The kubeconfig has admin rights, so nothing but these rules stops you.
 - **Deploys** are a PR in pork3s that bumps the image tag (with its digest) in the helmrelease. Leave the merge to Jimmy. On every bump, check `TRUST_PROXY` is still set, and read the downgrade notes at the top of the helmrelease before rolling back.
+- **Health:** `/healthz` (liveness), `/readyz` (SQLite `SELECT 1`, 503 when it fails) and `/api/status` (version, uptime, database check, last success/error per background job). A failed latest job run reports `degraded` but stays 200, so an ESPN blip never takes the pod out of service. Probes must never call ESPN. `/api/health` stays for the image `HEALTHCHECK`.
 - **Don't guess about prod.** Read it from the cluster before stating it.
 
 ## Reading the prod database
