@@ -12,6 +12,7 @@
     "smoke:prod": "scripts/smoke-prod.sh"
   },
   "dependencies": {
+    "@prometheus-io/client": "^0.16.1",
     "axios": "^1.6.0",
     "bcryptjs": "^3.0.0",
     "cookie-parser": "^1.4.6",

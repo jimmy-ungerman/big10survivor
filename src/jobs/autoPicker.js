@@ -3,6 +3,7 @@ import { query, transaction } from '../db/index.js';
 import { currentSeason, getCurrentWeek } from '../services/schedule.js';
 import { normalizeBigTenName } from '../services/espn.js';
 import { submitPick, PickError } from '../services/pickSubmission.js';
+import { recordJobSuccess, recordJobFailure } from '../services/healthState.js';
 
 // Converts planned picks (the Plan tab, synced server-side via routes/plan.js)
 // into real picks once the current week goes live — "by default, automatically
@@ -56,6 +57,7 @@ export async function applyPlannedPicks() {
       [season, week]
     );
 
+    let unexpected = 0;
     for (const row of planned) {
       const game = weekGames.find(g =>
         normalizeBigTenName(g.home_team) === row.team_name ||
@@ -81,11 +83,15 @@ export async function applyPlannedPicks() {
         // about.
         if (!(err instanceof PickError)) {
           console.error('Auto-picker submitPick error:', err);
+          unexpected += 1;
         }
       }
     }
+    if (unexpected > 0) recordJobFailure('picks');
+    else recordJobSuccess('picks');
   } catch (err) {
     console.error('Auto-picker error:', err);
+    recordJobFailure('picks');
   }
 }
 

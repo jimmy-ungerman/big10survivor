@@ -1,4 +1,5 @@
 import cron from 'node-cron';
+import { recordJobSuccess, recordJobFailure } from './healthState.js';
 import { query, transaction } from '../db/index.js';
 import { REGULAR_SEASON_WEEKS } from '../config.js';
 import { getFullSchedule } from './espn.js';
@@ -58,7 +59,14 @@ const inFlight = new Map();
 export function seedSchedule(season = currentSeason(), { fetchSchedule = getFullSchedule, strict = false } = {}) {
   const key = `${season}:${strict}`;
   if (inFlight.has(key)) return inFlight.get(key);
-  const run = runSeed(season, fetchSchedule, strict).finally(() => inFlight.delete(key));
+  // Only the current season's seed counts toward the global `seeding` job health.
+  const tracked = season === currentSeason();
+  const run = runSeed(season, fetchSchedule, strict)
+    .then(
+      count => { if (tracked) recordJobSuccess('seeding'); return count; },
+      err => { if (tracked) recordJobFailure('seeding'); throw err; },
+    )
+    .finally(() => inFlight.delete(key));
   inFlight.set(key, run);
   return run;
 }
