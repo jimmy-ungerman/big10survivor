@@ -29,8 +29,8 @@ npm run dev            # API on :3002, Vite on :5174
 | `big10survivor_picks_missing_before_lock` | Alive players with no pick yet for the current week. Picks lock at each game's own kickoff, so the gauge is present while any game of the week has not kicked off and absent after — from then on the app's own job eliminates players with no picks. Players with a voided pick (a cancelled game) are not counted: the app never eliminates them for missing the week. |
 | `big10survivor_http_requests_total{method,route,status}` | Requests on the main app. `route` is the matched pattern (never the raw URL); requests with no route fold into `spa`, `static` or `unmatched`. `method` is allow-listed to the standard verbs, anything else folding into `OTHER`, so both dimensions stay bounded. Health probes are not counted. |
 | `big10survivor_http_request_duration_seconds{method,route}` | Request latency histogram. |
-| `big10survivor_espn_requests_total{endpoint,outcome}` | Outbound ESPN calls (`scoreboard`) by `ok` or `error`, counted where the call is made — one per attempt, retries included. A `200` that is not a usable scoreboard counts as `error`. |
-| `big10survivor_espn_request_duration_seconds{endpoint}` | ESPN call latency histogram (the request alone; retry backoff is not included). |
+| `big10survivor_espn_requests_total{target,outcome}` | Outbound ESPN calls (`scoreboard`) by `ok` or `error`, counted where the call is made — one per attempt, retries included. A `200` that is not a usable scoreboard counts as `error`. The label is `target`, not `endpoint`, for the same reason `job` became `task`: the scrape stamps its own `endpoint`. |
+| `big10survivor_espn_request_duration_seconds{target}` | ESPN call latency histogram (the request alone; retry backoff is not included). |
 
 Default process and Node.js metrics (`big10survivor_process_*`, `big10survivor_nodejs_*`) are collected too.
 

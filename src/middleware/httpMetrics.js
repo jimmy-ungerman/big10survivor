@@ -6,8 +6,9 @@ import { httpRequests, httpDuration } from '../services/metricsRegistry.js';
 
 // Health probes and the image's healthcheck are infrastructure noise, not
 // traffic. /api/health is the same kind of liveness answer as /healthz, so it
-// is skipped too.
-const SKIP = new Set(['/healthz', '/readyz', '/api/health']);
+// is skipped too. Matched on the route pattern, so /healthz/ and /HEALTHZ (which
+// Express routes to the same handler) are skipped as well.
+const PROBE_ROUTES = new Set(['/healthz', '/readyz', '/api/health']);
 
 // The matched route pattern, e.g. /api/picks/:pickId — never the raw URL, so
 // a scanner hitting random paths can't create unbounded series. req.route.path
@@ -36,11 +37,10 @@ const KNOWN_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'PATCH', 
 const methodLabel = method => (KNOWN_METHODS.has(method) ? method : 'OTHER');
 
 export function httpMetrics(req, res, next) {
-  if (SKIP.has(req.path)) return next();
-
   const start = process.hrtime.bigint();
   res.on('finish', () => {
     const route = routeLabel(req, res.statusCode);
+    if (PROBE_ROUTES.has(route)) return;
     const method = methodLabel(req.method);
     httpRequests.inc({ method, route, status: String(res.statusCode) });
     httpDuration.observe({ method, route }, Number(process.hrtime.bigint() - start) / 1e9);

@@ -37,18 +37,19 @@ export const httpDuration = new client.Histogram({
 // --- ESPN calls, recorded by services/espn.js where the requests are made ---
 
 // Counted at the call site, not probed, so it reflects real outbound traffic.
-// `endpoint` is the ESPN path (scoreboard); `outcome` is ok or error.
+// `target` is the ESPN path (scoreboard); it is not named `endpoint` because Prometheus
+// stamps its own `endpoint` label on scraped series (as it does `job`); `outcome` is ok or error.
 export const espnRequests = new client.Counter({
   name: 'big10survivor_espn_requests_total',
-  help: 'Outbound ESPN API requests, by endpoint and outcome',
-  labelNames: ['endpoint', 'outcome'],
+  help: 'Outbound ESPN API requests, by target and outcome',
+  labelNames: ['target', 'outcome'],
   registers: [registry],
 });
 
 export const espnDuration = new client.Histogram({
   name: 'big10survivor_espn_request_duration_seconds',
-  help: 'Outbound ESPN API request duration in seconds, by endpoint',
-  labelNames: ['endpoint'],
+  help: 'Outbound ESPN API request duration in seconds, by target',
+  labelNames: ['target'],
   buckets: [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
   registers: [registry],
 });

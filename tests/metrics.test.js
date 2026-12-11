@@ -133,6 +133,14 @@ describe('HTTP metrics', () => {
     assert.doesNotMatch(text, /route="\/api\/health"/);
   });
 
+  test('probe path variants are not counted either', async () => {
+    for (const path of ['/healthz/', '/HEALTHZ', '/api/Health', '/readyz/']) {
+      assert.equal((await fetch(`${base}${path}`)).status, 200);
+    }
+    const { text } = await scrape();
+    assert.doesNotMatch(text, /route="\/(healthz|readyz|api\/health)"/);
+  });
+
   test('a real route is labeled by its pattern, not the raw URL', async () => {
     const res = await fetch(`${base}/api/picks/123`, { method: 'DELETE' });
     assert.equal(res.status, 401); // requireAuth, no cookie
@@ -198,8 +206,8 @@ describe('ESPN metrics', () => {
     const { ok } = await fetchWeek(YEAR, 4, { retryDelayMs: 0 });
     assert.equal(ok, true);
     const { text } = await scrape();
-    assert.match(text, /^big10survivor_espn_requests_total\{endpoint="scoreboard",outcome="ok"\} 1$/m);
-    assert.match(text, /^big10survivor_espn_request_duration_seconds_count\{endpoint="scoreboard"\} 1$/m);
+    assert.match(text, /^big10survivor_espn_requests_total\{target="scoreboard",outcome="ok"\} 1$/m);
+    assert.match(text, /^big10survivor_espn_request_duration_seconds_count\{target="scoreboard"\} 1$/m);
   });
 
   test('a failed call records an error outcome for every attempt', async () => {
@@ -208,7 +216,19 @@ describe('ESPN metrics', () => {
     assert.equal(ok, false);
     const { text } = await scrape();
     // fetchWeek retries a transient error once: two real requests, both errors.
-    assert.match(text, /^big10survivor_espn_requests_total\{endpoint="scoreboard",outcome="error"\} 2$/m);
+    assert.match(text, /^big10survivor_espn_requests_total\{target="scoreboard",outcome="error"\} 2$/m);
+  });
+
+  test('the latency timer stops before the retry backoff', async () => {
+    let calls = 0;
+    mock.method(axios, 'get', async () => {
+      if (++calls === 1) throw new Error('ESPN 500');
+      return scoreboard([]);
+    });
+    await fetchWeek(YEAR, 4, { retryDelayMs: 300 });
+    const { values } = await espnDuration.get();
+    const sum = values.find(v => v.metricName === 'big10survivor_espn_request_duration_seconds_sum').value;
+    assert.ok(sum < 0.2, `two instant requests recorded ${sum}s: the backoff leaked into the timer`);
   });
 
   test('a 200 that is not a scoreboard counts as an error', async () => {
@@ -217,7 +237,7 @@ describe('ESPN metrics', () => {
     assert.equal(ok, false);
     const { text } = await scrape();
     // Retried like a network error, so two attempts, neither ok.
-    assert.match(text, /^big10survivor_espn_requests_total\{endpoint="scoreboard",outcome="error"\} 2$/m);
+    assert.match(text, /^big10survivor_espn_requests_total\{target="scoreboard",outcome="error"\} 2$/m);
     assert.doesNotMatch(text, /outcome="ok"/);
   });
 
@@ -237,7 +257,7 @@ describe('ESPN metrics', () => {
     const scores = await fetchLiveScores(['4017030'], YEAR, { weeks: [4], retryDelayMs: 0 });
     assert.equal(scores.length, 1);
     const { text } = await scrape();
-    assert.match(text, /^big10survivor_espn_requests_total\{endpoint="scoreboard",outcome="ok"\} 1$/m);
+    assert.match(text, /^big10survivor_espn_requests_total\{target="scoreboard",outcome="ok"\} 1$/m);
   });
 });
 
