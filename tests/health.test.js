@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { createApp } from '../src/app.js';
 import { closeDb } from '../src/db/index.js';
 import { recordJobFailure, recordJobSuccess, resetJobHealth } from '../src/services/healthState.js';
-import { seedSchedule } from '../src/services/schedule.js';
+import { seedSchedule, currentSeason } from '../src/services/schedule.js';
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
@@ -58,17 +58,27 @@ test('a job whose latest run failed is degraded, and a later success clears it',
 });
 
 test('the schedule seeder records its own success and failure', async () => {
-  await assert.rejects(seedSchedule(2099, { fetchSchedule: async () => { throw new Error('espn down'); } }), /espn down/);
+  const season = currentSeason();
+  await assert.rejects(seedSchedule(season, { fetchSchedule: async () => { throw new Error('espn down'); } }), /espn down/);
   let { body } = await get('/api/status');
   assert.equal(body.status, 'degraded');
   assert.ok(body.checks.jobs.seeding.lastErrorAt);
   assert.equal(JSON.stringify(body).includes('espn down'), false, 'error text stays in the logs');
 
   await new Promise(r => setTimeout(r, 5));
-  await seedSchedule(2099, { fetchSchedule: async () => ({ schedule: {}, failedWeeks: [] }) });
+  await seedSchedule(season, { fetchSchedule: async () => ({ schedule: {}, failedWeeks: [] }) });
   ({ body } = await get('/api/status'));
   assert.equal(body.status, 'ok');
   assert.ok(body.checks.jobs.seeding.lastSuccessAt);
+});
+
+test('seeding a season other than the current one does not touch the seeding job health', async () => {
+  const other = currentSeason() + 1;
+  await assert.rejects(seedSchedule(other, { fetchSchedule: async () => { throw new Error('boom'); } }), /boom/);
+  await seedSchedule(other, { fetchSchedule: async () => ({ schedule: {}, failedWeeks: [] }) });
+  const { body } = await get('/api/status');
+  assert.equal(body.status, 'ok');
+  assert.deepEqual(body.checks.jobs.seeding, { lastSuccessAt: null, lastErrorAt: null });
 });
 
 test('unknown API paths are still a 404, not swallowed by the health routes', async () => {

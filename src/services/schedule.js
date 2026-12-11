@@ -59,10 +59,12 @@ const inFlight = new Map();
 export function seedSchedule(season = currentSeason(), { fetchSchedule = getFullSchedule, strict = false } = {}) {
   const key = `${season}:${strict}`;
   if (inFlight.has(key)) return inFlight.get(key);
+  // Only the current season's seed counts toward the global `seeding` job health.
+  const tracked = season === currentSeason();
   const run = runSeed(season, fetchSchedule, strict)
     .then(
-      count => { recordJobSuccess('seeding'); return count; },
-      err => { recordJobFailure('seeding'); throw err; },
+      count => { if (tracked) recordJobSuccess('seeding'); return count; },
+      err => { if (tracked) recordJobFailure('seeding'); throw err; },
     )
     .finally(() => inFlight.delete(key));
   inFlight.set(key, run);
