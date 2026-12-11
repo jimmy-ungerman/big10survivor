@@ -176,3 +176,25 @@ jobs:
                 body,
               });
             }
+
+  # One stable check name for branch protection, like pork3s. Requiring this instead of each job
+  # means renaming or adding a job cannot quietly drop it from the required set.
+  status:
+    if: ${{ !cancelled() }}
+    name: Build Success
+    needs:
+      - build
+      - smoke
+      - test
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Any jobs failed?
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: exit 1
+
+      - name: All jobs passed or skipped?
+        if: ${{ !(contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: echo "All jobs passed or skipped" && echo "$RESULTS"
