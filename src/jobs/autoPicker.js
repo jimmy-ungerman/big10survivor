@@ -57,6 +57,7 @@ export async function applyPlannedPicks() {
       [season, week]
     );
 
+    let unexpected = 0;
     for (const row of planned) {
       const game = weekGames.find(g =>
         normalizeBigTenName(g.home_team) === row.team_name ||
@@ -82,10 +83,12 @@ export async function applyPlannedPicks() {
         // about.
         if (!(err instanceof PickError)) {
           console.error('Auto-picker submitPick error:', err);
+          unexpected += 1;
         }
       }
     }
-    recordJobSuccess('picks');
+    if (unexpected > 0) recordJobFailure('picks');
+    else recordJobSuccess('picks');
   } catch (err) {
     console.error('Auto-picker error:', err);
     recordJobFailure('picks');
