@@ -89,6 +89,37 @@ export function tokenFor(userId, { admin = false } = {}) {
   return jwt.sign({ userId, username: `user${userId}`, isAdmin: admin }, process.env.JWT_SECRET);
 }
 
+// Records and rejects any outbound request that is not to the local test
+// server, so a scrape or probe that reaches ESPN fails the suite. Tests that
+// exercise ESPN itself mock axios.get directly, which bypasses the guard.
+export async function guardNetwork() {
+  const { default: axios } = await import('axios');
+  const blocked = [];
+  const realFetch = globalThis.fetch;
+  const realAdapter = axios.defaults.adapter;
+
+  globalThis.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname !== '127.0.0.1') {
+      blocked.push(url.href);
+      return Promise.reject(new Error(`Blocked outbound fetch to ${url.href}`));
+    }
+    return realFetch(input, init);
+  };
+  axios.defaults.adapter = config => {
+    blocked.push(config.url);
+    return Promise.reject(new Error(`Blocked outbound axios request to ${config.url}`));
+  };
+
+  return {
+    blocked,
+    restore() {
+      globalThis.fetch = realFetch;
+      axios.defaults.adapter = realAdapter;
+    },
+  };
+}
+
 // Mounts routers on a bare Express app (no cron jobs, no ESPN) and returns a
 // tiny client. `as(userId)` sends that user's auth cookie.
 export async function startApp(mounts) {
