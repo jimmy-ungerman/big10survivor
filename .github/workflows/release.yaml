@@ -1,6 +1,9 @@
 name: Release
 
 on:
+  # Manual run: with nothing to release, semantic-release still checks that it can push to
+  # main, which proves the app token and the ruleset bypass without cutting a release.
+  workflow_dispatch:
   push:
     branches: [main]
     paths:
@@ -19,19 +22,38 @@ jobs:
   release:
     name: Semantic release
     runs-on: ubuntu-latest
+    # The job token is not used for the release itself: semantic-release pushes the version commit
+    # and tag to main with the GitHub App token below, because the branch ruleset only lets that
+    # app (and not github-actions[bot]) push there.
     permissions:
-      contents: write
-      issues: write
-      pull-requests: write
-      packages: write
+      contents: read
     outputs:
       new_release_published: ${{ steps.release.outputs.new_release_published }}
       new_release_version: ${{ steps.release.outputs.new_release_version }}
 
     steps:
+      - name: Load Secrets
+        id: load-secrets
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          GITHUB_BOT_APP_CLIENT_ID: op://kube-secrets/github-bot/GITHUB_BOT_APP_CLIENT_ID
+          GITHUB_BOT_APP_PRIVATE_KEY: op://kube-secrets/github-bot/GITHUB_BOT_APP_PRIVATE_KEY
+
+      - name: Generate Token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ steps.load-secrets.outputs.GITHUB_BOT_APP_CLIENT_ID }}
+          private-key: ${{ steps.load-secrets.outputs.GITHUB_BOT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
 
       - name: Release
         id: release
@@ -41,7 +63,7 @@ jobs:
             @semantic-release/git
             conventional-changelog-conventionalcommits@^9
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
 
   publish:
     name: Publish image
