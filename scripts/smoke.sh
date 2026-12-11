@@ -101,6 +101,7 @@ check "liveness probe" 200 /healthz
 check "readiness probe" 200 /readyz
 check "image HEALTHCHECK path" 200 /api/health
 check "status" 200 /api/status
+check "metrics" 200 /metrics
 check "registration status" 200 /api/auth/registration-status
 check "frontend bundle is served" 200 /
 check "unknown API path is a 404, not the SPA" 404 /api/nope
@@ -110,6 +111,7 @@ check "auth is enforced" 401 /api/leaderboard
 # check its shape: the version baked into the image and a database check.
 curl -fsS "$base/api/status" | grep -Eq '"version":"[0-9]+\.[0-9]+\.[0-9]+' || fail "/api/status did not report a version"
 curl -fsS "$base/api/status" | grep -q '"database":{"ok":true}' || fail "/api/status says the database is not ok"
+curl -fsS "$base/metrics" | grep -q '^big10survivor_database_up 1' || fail "/metrics did not report the database up"
 curl -fsS "$base/" | grep -q '<div id="root"' || fail "/ did not return the built index.html"
 
 # Authenticated reads, so a broken query or schema surfaces too.
