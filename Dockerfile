@@ -35,7 +35,7 @@ VOLUME ["/app/data"]
 # sets a user. Numeric, so Kubernetes can verify runAsNonRoot without a securityContext.
 USER 1000:1000
 
-EXPOSE 3002
+EXPOSE 3002 9090
 
 ENV NODE_ENV=production \
     PORT=3002 \

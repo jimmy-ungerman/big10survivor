@@ -23,6 +23,7 @@ cd "$(dirname "$0")/.."
 image="${SMOKE_IMAGE:-big10survivor:smoke}"
 name="big10survivor-smoke-$$"
 port="${SMOKE_PORT:-3102}"
+metrics_port="${SMOKE_METRICS_PORT:-9192}"
 secret="$(openssl rand -hex 24)"
 vol="$name-data"
 base="http://127.0.0.1:${port}"
@@ -68,6 +69,7 @@ docker run --rm --user 0 -v "$vol:/app/data" --entrypoint sh "$image" -c \
 docker run -d --name "$name" \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   -p "127.0.0.1:${port}:3002" \
+  -p "127.0.0.1:${metrics_port}:9090" \
   -v "$vol:/app/data" \
   -e JWT_SECRET="$secret" \
   -e CORS_ORIGIN="$base" \
@@ -101,7 +103,6 @@ check "liveness probe" 200 /healthz
 check "readiness probe" 200 /readyz
 check "image HEALTHCHECK path" 200 /api/health
 check "status" 200 /api/status
-check "metrics" 200 /metrics
 check "registration status" 200 /api/auth/registration-status
 check "frontend bundle is served" 200 /
 check "unknown API path is a 404, not the SPA" 404 /api/nope
@@ -111,7 +112,11 @@ check "auth is enforced" 401 /api/leaderboard
 # check its shape: the version baked into the image and a database check.
 curl -fsS "$base/api/status" | grep -Eq '"version":"[0-9]+\.[0-9]+\.[0-9]+' || fail "/api/status did not report a version"
 curl -fsS "$base/api/status" | grep -q '"database":{"ok":true}' || fail "/api/status says the database is not ok"
-curl -fsS "$base/metrics" | grep -q '^big10survivor_database_up 1' || fail "/metrics did not report the database up"
+# Prometheus scrapes its own port; the public port must not serve it.
+curl -fsS "http://127.0.0.1:${metrics_port}/metrics" | grep -q '^big10survivor_database_up 1' || fail "the metrics port did not report the database up"
+# The SPA fallback answers /metrics with index.html, so check the body rather than the status.
+if curl -s "$base/metrics" | grep -q '^big10survivor_database_up'; then fail "/metrics is served on the public port"; fi
+echo "ok   metrics are on their own port, not the public one"
 curl -fsS "$base/" | grep -q '<div id="root"' || fail "/ did not return the built index.html"
 
 # Authenticated reads, so a broken query or schema surfaces too.

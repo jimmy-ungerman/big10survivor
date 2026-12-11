@@ -2,20 +2,29 @@ import './helpers.js';
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/app.js';
+import { createMetricsApp } from '../src/metricsApp.js';
 import { closeDb } from '../src/db/index.js';
 import { recordJobFailure, recordJobSuccess, resetJobHealth } from '../src/services/healthState.js';
 
 let server;
 let base;
+let metricsServer;
+let metricsBase;
+const listen = app => new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
 before(async () => {
-  server = await new Promise(resolve => { const s = createApp().listen(0, () => resolve(s)); });
+  server = await listen(createApp());
   base = `http://127.0.0.1:${server.address().port}`;
+  metricsServer = await listen(createMetricsApp());
+  metricsBase = `http://127.0.0.1:${metricsServer.address().port}`;
 });
-after(() => new Promise(resolve => server.close(resolve)));
+after(async () => {
+  await new Promise(resolve => server.close(resolve));
+  await new Promise(resolve => metricsServer.close(resolve));
+});
 beforeEach(() => resetJobHealth());
 
 const scrape = async () => {
-  const res = await fetch(`${base}/metrics`);
+  const res = await fetch(`${metricsBase}/metrics`);
   return { status: res.status, type: res.headers.get('content-type'), text: await res.text() };
 };
 
@@ -25,6 +34,12 @@ test('/metrics serves Prometheus text with the database flag and process stats',
   assert.match(type, /text\/plain|openmetrics/);
   assert.match(text, /^big10survivor_database_up 1$/m);
   assert.match(text, /^big10survivor_process_cpu_user_seconds_total /m);
+});
+
+test('/metrics is not served on the public app', async () => {
+  const res = await fetch(`${base}/metrics`);
+  assert.equal(res.status, 404);
+  assert.doesNotMatch(await res.text(), /^# TYPE /m);
 });
 
 test('a job that has not run yet exports no series', async () => {
