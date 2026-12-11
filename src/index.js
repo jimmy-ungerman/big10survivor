@@ -26,6 +26,11 @@ const picker = startAutoPicker();
 
 const server = app.listen(PORT);
 const metricsServer = createMetricsApp().listen(METRICS_PORT);
+// Losing the metrics endpoint should not take the app down with it, so a bind failure is
+// logged and the site keeps serving (unlike the public listener, which shuts down).
+metricsServer.on('error', err => {
+  console.error(`Metrics server failed on port ${METRICS_PORT}:`, err);
+});
 // 'listening' (not the listen callback, which Express 5 also calls with a bind error).
 server.once('listening', () => {
   console.log(`Big 10 Survivor server running on port ${PORT}`);
@@ -38,8 +43,11 @@ const shutdown = createShutdown({
     seeder.stop();
     picker.stop();
     scores.stop();
-    metricsServer.close();
-    metricsServer.closeIdleConnections?.();
+    // Wait for a scrape that is in flight: it reads SQLite, which closes once this resolves.
+    await new Promise(resolve => {
+      metricsServer.close(resolve);
+      metricsServer.closeIdleConnections?.(); // keep-alive scrape sockets would otherwise hold close() open
+    });
     // Let a score update or a schedule seed that is mid-flight finish its writes.
     await Promise.all([scores.idle(), seeder.idle()]);
   },
