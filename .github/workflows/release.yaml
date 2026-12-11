@@ -38,7 +38,6 @@ jobs:
         uses: cycjimmy/semantic-release-action@v8.1.4
         with:
           extra_plugins: |
-            @semantic-release/git
             conventional-changelog-conventionalcommits@^9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -56,6 +55,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: v${{ needs.release.outputs.new_release_version }}
+
+      # The release no longer commits a version bump to main, so the tag points at the merged
+      # commit and package.json still carries the old version. Stamp the new one into the build
+      # (it is what /api/status reports); it is not committed anywhere.
+      - name: Stamp release version
+        env:
+          VERSION: ${{ needs.release.outputs.new_release_version }}
+        run: npm version "$VERSION" --no-git-tag-version --allow-same-version
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
