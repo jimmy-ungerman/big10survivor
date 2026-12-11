@@ -6,16 +6,13 @@
 #                                     run it on a copy of that database (migrations, real rows)
 #   SMOKE_IMAGE=ghcr.io/... scripts/smoke.sh
 #                                     test an already-built image instead of building one
-#   SMOKE_HARDENED=1 scripts/smoke.sh
-#                                     run as uid 1000 with a read-only root filesystem and no
-#                                     capabilities, skipping the root entrypoint (what a
-#                                     Kubernetes securityContext would do)
 #
-# The default run is the deployed one: the container starts as root, docker/entrypoint.sh
-# takes ownership of /app/data and drops to the `node` user with su-exec.
+# The container runs the way the cluster runs it: as the image's own user (no --user, so a
+# missing USER in the Dockerfile shows up as the app running as root), with a read-only root
+# filesystem, no capabilities, and only /app/data writable.
 #
 # Unit tests import src/ directly, so they never see a Dockerfile that forgot to COPY a file,
-# an entrypoint that breaks, or a migration that fails on real data. This does.
+# a user or file permission problem, or a migration that fails on real data. This does.
 #
 # Needs docker, curl and openssl. SMOKE_DB runs also need the sqlite3 CLI on the host (it is
 # preinstalled on macOS and on GitHub's ubuntu runners).
@@ -60,28 +57,23 @@ if [[ -n "${SMOKE_DB:-}" ]]; then
   docker rm "$name-seed" >/dev/null
 fi
 
-run_args=()
-if [[ -n "${SMOKE_HARDENED:-}" ]]; then
-  # The entrypoint leaves ownership alone for a non-root user, so the volume must already
-  # belong to it: root:1000 with the setgid bit and files owned by uid 1000, like the live PVC.
-  docker run --rm --user 0 -v "$vol:/app/data" --entrypoint sh "$image" -c \
-    'chown 0:1000 /app/data && chmod 2775 /app/data && find /app/data -mindepth 1 -exec chown 1000:1000 {} +'
-  # Only /app/data is writable, so anything that writes elsewhere fails here and not in the pod.
-  run_args+=(--user 1000:1000 --read-only --cap-drop ALL --security-opt no-new-privileges)
-fi
+# Own the data volume like the live PVC: root:1000 with the setgid bit (the pod's fsGroup) and
+# files owned by uid 1000. The image runs as uid 1000 and never changes ownership itself.
+docker run --rm --user 0 -v "$vol:/app/data" --entrypoint sh "$image" -c \
+  'chown 0:1000 /app/data && chmod 2775 /app/data && find /app/data -mindepth 1 -exec chown 1000:1000 {} +'
 
 # NODE_ENV=production and PORT come from the image, so a missing or placeholder JWT_SECRET
 # fails the boot here exactly as it would in the cluster. TRUST_PROXY and LOGIN_LIMIT_BY mirror
 # the HelmRelease.
 docker run -d --name "$name" \
-  ${run_args[@]+"${run_args[@]}"} \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
   -p "127.0.0.1:${port}:3002" \
   -v "$vol:/app/data" \
   -e JWT_SECRET="$secret" \
   -e CORS_ORIGIN="$base" \
   -e TRUST_PROXY=10.42.0.0/16 \
   -e LOGIN_LIMIT_BY=username \
-  "$image" >/dev/null || fail "docker could not start the container (a broken or non-executable entrypoint fails here)"
+  "$image" >/dev/null || fail "docker could not start the container (for example a bad CMD or USER)"
 
 # The same endpoint as the image's HEALTHCHECK.
 ready=""
@@ -100,7 +92,7 @@ check() { # check <description> <expected status> <path> [curl args...]
   echo "ok   $desc"
 }
 
-# The entrypoint should have left the app running as `node`, never root.
+# The image's own USER, not a flag or a platform setting, should have the app running as `node`.
 app_uid="$(docker exec "$name" sh -c 'cat /proc/1/status | sed -n "s/^Uid:[[:space:]]*\([0-9]*\).*/\1/p"')"
 [[ "$app_uid" == "1000" ]] || fail "the app runs as uid $app_uid, wanted 1000 (node)"
 echo "ok   app runs as uid 1000"
@@ -192,4 +184,4 @@ if [[ -n "${SMOKE_DB:-}" ]]; then
   echo "ok   migrated database passes integrity_check"
 fi
 
-echo "smoke test passed ($image${SMOKE_HARDENED:+, hardened})"
+echo "smoke test passed ($image)"

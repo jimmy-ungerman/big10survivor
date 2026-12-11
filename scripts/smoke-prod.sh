@@ -3,7 +3,7 @@
 #
 # Streams the live SQLite files out of the pod with a read-only `tar` (nothing is written in
 # the cluster), then boots the image you are about to ship on that copy. Local only: production
-# data never goes into CI. Set SMOKE_HARDENED=1 to run it hardened too.
+# data never goes into CI.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

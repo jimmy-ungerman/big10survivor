@@ -50,21 +50,13 @@ jobs:
           tags: big10survivor:smoke
           cache-from: type=gha
 
-      # Boots the built image and hits the health check, the SPA and authenticated routes.
-      # Catches what unit tests cannot: a Dockerfile COPY that misses a file, a broken
-      # entrypoint, a probe path that moved, a migration that fails on boot.
-      - name: Smoke test (as deployed, root entrypoint drops to node)
-        run: scripts/smoke.sh
+      # Boots the built image as the cluster runs it (the image's own uid 1000, read-only root
+      # filesystem, no capabilities) and hits the health check, the SPA and authenticated
+      # routes. Catches what unit tests cannot: a Dockerfile COPY that misses a file, a
+      # permission problem, a probe path that moved, a migration that fails on boot.
+      - run: scripts/smoke.sh
         env:
           SMOKE_IMAGE: big10survivor:smoke
-
-      # The entrypoint also supports a non-root start with a read-only filesystem, which is
-      # what a Kubernetes securityContext would do. Keep that path working.
-      - name: Smoke test (hardened, uid 1000, read-only, no capabilities)
-        run: scripts/smoke.sh
-        env:
-          SMOKE_IMAGE: big10survivor:smoke
-          SMOKE_HARDENED: "1"
 
   test:
     name: Test
