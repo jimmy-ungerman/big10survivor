@@ -92,7 +92,11 @@ describe('registration rate limiting', () => {
     api = client(app);
     const pending = ['d1', 'd2'].map(name => register(name, { ip: `10.0.1.${name.slice(1)}` }));
     await until(() => release.length >= 2);
-    const turnedAway = await register('d3', { ip: '10.0.1.3' });
+    // Without a cap this request would wait on a hash that is never released.
+    const turnedAway = await Promise.race([
+      register('d3', { ip: '10.0.1.3' }),
+      new Promise(resolve => setTimeout(() => resolve({ status: 'still waiting', headers: new Headers() }), 1500)),
+    ]);
     assert.equal(turnedAway.status, 503);
     assert.ok(Number(turnedAway.headers.get('retry-after')) > 0);
     release.forEach(r => r());
