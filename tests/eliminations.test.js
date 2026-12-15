@@ -70,6 +70,17 @@ describe('applyEliminations', () => {
     assert.equal(entry(late).eliminated_week, 1);
   });
 
+  test("a cancelled game's listed kickoff does not extend a late joiner's liability", () => {
+    // Week 1: one game played 5h ago, one cancelled game listed for 1h ago. `late` joined
+    // 2h ago: after every game that could be picked, before the cancelled one's listed time.
+    const [a, late] = [addUser(), addUser({ joinedAt: new Date(Date.now() - 2 * HOUR) })];
+    addPick(a, finishedGame(1, 'Michigan'), 'home', 'win');
+    addGame({ week: 1, home: 'Iowa', away: 'Akron Zips', startsIn: -HOUR, status: 'cancelled' });
+    applyEliminations(YEAR, resolved(1), NOW());
+    assert.equal(entry(late).is_eliminated, 0);
+    assert.equal(entry(a).is_eliminated, 0);
+  });
+
   test('a missing pick is not penalised while games can still be picked', () => {
     const [a, idle] = [addUser(), addUser()];
     addPick(a, addGame({ week: 1, home: 'Michigan', away: 'Akron Zips' }), 'home');

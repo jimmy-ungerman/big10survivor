@@ -3,7 +3,7 @@ import { isBigTenTeam, normalizeBigTenName } from './espn.js';
 import { currentSeason, getEntry, isSeasonOver } from './season.js';
 import { getCurrentWeek } from './schedule.js';
 import { isDeadGame } from './gameStatus.js';
-import { MAX_DOUBLE_WEEKS, doublePickPlan, pickCountsByWeek } from './doublePickPlan.js';
+import { MAX_DOUBLE_WEEKS, doublePickPlan, doubledWeeks, pickCountsByWeek } from './doublePickPlan.js';
 
 export class PickError extends Error {
   constructor(status, message) {
@@ -108,22 +108,11 @@ export function submitPick({ userId, gameId, pickedTeam }) {
   }
 
   // If this would be a second pick this week (a double), enforce the 5-week cap.
-  // A pick voided by a cancellation still counts toward its week, or deleting it
-  // would free up a sixth double. This week is left out: it is already counted
-  // if it lost a pick, and not a double yet if it hasn't.
+  // Weeks charged by a cancellation count too (see doubledWeeks). This week is
+  // left out: if it is charged already, doubling it again costs nothing more.
   if (weekPicks.length === 1) {
-    const { rows: doubleWeeks } = query(
-      `SELECT week_number FROM (
-         SELECT week_number FROM picks WHERE user_id = $1 AND season = $2
-         UNION ALL
-         SELECT week_number FROM voided_picks WHERE user_id = $1 AND season = $2
-       )
-       WHERE week_number != $3
-       GROUP BY week_number
-       HAVING COUNT(*) >= 2`,
-      [userId, game.season, game.week_number]
-    );
-    if (doubleWeeks.length >= MAX_DOUBLE_WEEKS) {
+    const others = doubledWeeks(userId, game.season).filter(w => w !== game.week_number);
+    if (others.length >= MAX_DOUBLE_WEEKS) {
       throw new PickError(400, 'You have already used all 5 double-pick weeks this season');
     }
   }
@@ -146,6 +135,7 @@ export function submitPick({ userId, gameId, pickedTeam }) {
   const { message: warning } = doublePickPlan({
     week: game.week_number,
     picksByWeek: pickCountsByWeek(userId, game.season),
+    doubledWeeks: doubledWeeks(userId, game.season),
   });
 
   const pick = newPick[0];

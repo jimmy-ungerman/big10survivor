@@ -159,6 +159,37 @@ describe('submitPick', () => {
         rejects(() => submitPick({ userId: user, gameId: b, pickedTeam: 'home' }), 400, /all 5 double-pick weeks/);
       });
 
+      const cancel = gameId => {
+        query("UPDATE games SET status = 'cancelled' WHERE id = $1", [gameId]);
+        voidPicksOnCancelledGames();
+      };
+
+      test('a cancelled single pick and its replacement are not a double week', () => {
+        playDoubleWeeks(4);
+        const first = addGame({ week: 5, home: 'Penn State', away: 'Akron Zips' });
+        submitPick({ userId: user, gameId: first, pickedTeam: 'home' });
+        cancel(first);
+        const replacement = addGame({ week: 5, home: 'Purdue', away: 'Akron Zips' });
+        submitPick({ userId: user, gameId: replacement, pickedTeam: 'home' });
+        finishGame(replacement, 20, 10);
+        // Week 5 only ever held one pick at a time, so a fifth genuine double is still open.
+        const a = addGame({ week: 6, home: 'Rutgers', away: 'Akron Zips' });
+        const b = addGame({ week: 6, home: 'Wisconsin', away: 'Akron Zips' });
+        submitPick({ userId: user, gameId: a, pickedTeam: 'home' });
+        submitPick({ userId: user, gameId: b, pickedTeam: 'home' });
+        assert.equal(query('SELECT COUNT(*) AS n FROM picks WHERE user_id = $1 AND week_number = 6', [user]).rows[0].n, 2);
+      });
+
+      test('two double-pick games cancelled together still charge the week', () => {
+        playDoubleWeeks(5);
+        const other = query('SELECT game_id FROM picks WHERE user_id = $1 AND week_number = 5', [user]).rows[0].game_id;
+        cancel(other); // the surviving pick goes too: the week is empty but was a double
+        const a = addGame({ week: 6, home: 'Penn State', away: 'Akron Zips' });
+        const b = addGame({ week: 6, home: 'Purdue', away: 'Akron Zips' });
+        submitPick({ userId: user, gameId: a, pickedTeam: 'home' });
+        rejects(() => submitPick({ userId: user, gameId: b, pickedTeam: 'home' }), 400, /all 5 double-pick weeks/);
+      });
+
       test('does not stop the voided week itself from being doubled again', () => {
         playDoubleWeeks(5);
         const again = addGame({ week: 5, home: 'Penn State', away: 'Akron Zips' });

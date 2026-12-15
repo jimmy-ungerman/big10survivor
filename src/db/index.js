@@ -115,6 +115,15 @@ export function ensureTokenVersionColumn(database = db) {
   }
 }
 
+// Added after voided_picks shipped. Like token_version, a failure must stop startup:
+// the double-pick cap reads this column.
+export function ensureVoidedWasDoubleColumn(database = db) {
+  const columns = database.prepare('PRAGMA table_info(voided_picks)').all();
+  if (!columns.some(column => column.name === 'was_double')) {
+    database.exec('ALTER TABLE voided_picks ADD COLUMN was_double INTEGER NOT NULL DEFAULT 0');
+  }
+}
+
 export function initDb() {
   const schema = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
   db.exec(schema);
@@ -159,6 +168,7 @@ export function initDb() {
   }
 
   ensureUsernameIndex();
+  ensureVoidedWasDoubleColumn();
 
   migrateToSeasons();
 

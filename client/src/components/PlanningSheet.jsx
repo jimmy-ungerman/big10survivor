@@ -18,6 +18,8 @@ export default function PlanningSheet() {
   const [error, setError] = useState(null);
   const [scheduleData, setScheduleData] = useState(null);
   const [actualPicks, setActualPicks] = useState([]);
+  // Weeks the server charges as doubles, including ones a cancellation left with one pick.
+  const [chargedWeeks, setChargedWeeks] = useState([]);
   const [planData, setPlanData] = useState({});
   const [planLoaded, setPlanLoaded] = useState(false);
 
@@ -80,6 +82,7 @@ export default function PlanningSheet() {
         // Set together so the save effect never runs against an unloaded plan.
         setScheduleData(schedResult);
         setActualPicks(picksResult.picks || []);
+        setChargedWeeks(picksResult.doubledWeeks || []);
         setPlanData(initial);
         setPlanLoaded(true);
       } catch (err) {
@@ -239,11 +242,12 @@ export default function PlanningSheet() {
 
   const totalPlanned = Object.values(planData).reduce((acc, arr) => acc + arr.length, 0);
   const totalUsedTeams = actuallyUsedTeams.size + plannedTeams.size;
-  const doublePickWeeksUsed = weeks.filter(w => {
+  const isDoubleWeek = w => {
     const wPlan = planData[String(w)] || [];
     const wActual = Object.keys(actualPicksMap[w] || {}).length;
-    return wPlan.length + wActual === 2;
-  }).length;
+    return wPlan.length + wActual === 2 || chargedWeeks.includes(w);
+  };
+  const doublePickWeeksUsed = weeks.filter(isDoubleWeek).length;
   const doublePickWeeksNeeded = Math.max(0, 5 - doublePickWeeksUsed);
 
   return (
@@ -401,7 +405,9 @@ export default function PlanningSheet() {
                     const weekFull = totalWeekPicks >= 2;
                     // Adding a pick here would turn this into a 2-team week — but only
                     // 5 of those are allowed for the season.
-                    const doubleWeekCapReached = totalWeekPicks === 1 && doublePickWeeksUsed >= 5;
+                    // (This week, if it is already charged as a double, doesn't count against itself.)
+                    const otherDoubleWeeks = doublePickWeeksUsed - (isDoubleWeek(week) ? 1 : 0);
+                    const doubleWeekCapReached = totalWeekPicks === 1 && otherDoubleWeeks >= 5;
                     const canPlan = !teamAlreadySpoken && !weekFull && !doubleWeekCapReached;
 
                     return (

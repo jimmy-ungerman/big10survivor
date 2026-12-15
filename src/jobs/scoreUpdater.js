@@ -143,7 +143,8 @@ function applyEliminationsInTransaction(season, resolvedWeeks, now) {
   }
 
   const { rows: weeks } = query(
-    `SELECT week_number, MAX(commence_time) AS last_kickoff
+    `SELECT week_number, MAX(commence_time) AS last_kickoff,
+            MAX(CASE WHEN status != 'cancelled' THEN commence_time END) AS last_pickable_kickoff
      FROM games
      WHERE season = $1
      GROUP BY week_number
@@ -158,7 +159,9 @@ function applyEliminationsInTransaction(season, resolvedWeeks, now) {
     }
     // Once every game in the week has kicked off there's no chance left to pick.
     if (new Date(week.last_kickoff) <= now) {
-      eliminateMissingPicks(season, week.week_number, week.last_kickoff);
+      // A cancelled game's listed kickoff never offered a chance to pick, so a
+      // late joiner's cutoff is the last game that could be picked.
+      eliminateMissingPicks(season, week.week_number, week.last_pickable_kickoff ?? week.last_kickoff);
     }
   }
 }

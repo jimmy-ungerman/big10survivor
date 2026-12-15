@@ -3,7 +3,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { query } from '../db/index.js';
 import { normalizeBigTenName, BIG_TEN_TEAMS } from '../services/espn.js';
 import { currentSeason, getCurrentWeek } from '../services/schedule.js';
-import { doublePickPlan, pickCountsByWeek } from '../services/doublePickPlan.js';
+import { MAX_DOUBLE_WEEKS, doublePickPlan, doubledWeeks, pickCountsByWeek } from '../services/doublePickPlan.js';
 import { submitPick, PickError } from '../services/pickSubmission.js';
 import { isPickVisible } from '../services/pickVisibility.js';
 
@@ -144,7 +144,7 @@ router.get('/my-season', requireAuth, (req, res) => {
     picked_team_abbr: p.picked_team === 'home' ? p.home_abbr : p.away_abbr,
   }));
 
-  res.json({ picks: enriched, season: Number(season) });
+  res.json({ picks: enriched, season: Number(season), doubledWeeks: doubledWeeks(userId, season) });
 });
 
 // Get remaining teams for the current user
@@ -169,15 +169,22 @@ router.get('/my-teams', requireAuth, (req, res) => {
   const usedNormalized = usedTeamNames.map(n => normalizeBigTenName(n)).filter(Boolean);
 
   const remainingTeams = BIG_TEN_TEAMS.filter(t => !usedNormalized.includes(t));
+  const week = getCurrentWeek(Number(season));
+  const charged = doubledWeeks(userId, season);
 
   res.json({
     usedTeams: usedNormalized,
     remainingTeams,
     teamsUsed: usedNormalized.length,
     teamsRemaining: remainingTeams.length,
+    doubleWeeksUsed: charged.length,
+    // Whether a second pick this week would be a sixth double. Leaves this week out,
+    // so a week already charged by a cancellation can still be refilled.
+    doubleCapReached: charged.filter(w => w !== week).length >= MAX_DOUBLE_WEEKS,
     doublePlan: doublePickPlan({
-      week: getCurrentWeek(Number(season)),
+      week,
       picksByWeek: pickCountsByWeek(userId, season),
+      doubledWeeks: charged,
     }),
   });
 });

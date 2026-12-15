@@ -85,6 +85,7 @@ export default function WeekPicker() {
   const [splitData, setSplitData] = useState(null);
   const [votingInProgress, setVotingInProgress] = useState(false);
   const [doublePickWeeksUsed, setDoublePickWeeksUsed] = useState(0);
+  const [doubleCapReached, setDoubleCapReached] = useState(false);
 
   const loadData = useCallback(async () => {
     try {
@@ -106,21 +107,15 @@ export default function WeekPicker() {
 
       if (splitResult) setSplitData(splitResult);
 
-      // Load my teams + season picks (for double-pick week count)
+      // Load my teams and the double-pick counts. The server decides which weeks
+      // are charged as doubles (a cancellation can leave a double week with one pick).
       if (gamesData.season) {
-        const [teamsData, seasonPicksData] = await Promise.all([
-          api.getMyTeams(gamesData.season),
-          api.getMySeasonPicks(gamesData.season),
-        ]);
+        const teamsData = await api.getMyTeams(gamesData.season);
         setUsedTeams(teamsData.usedTeams || []);
         setRemainingTeams(teamsData.remainingTeams || []);
         setDoublePlan(teamsData.doublePlan || null);
-
-        const weekCounts = {};
-        for (const p of (seasonPicksData.picks || [])) {
-          weekCounts[p.week_number] = (weekCounts[p.week_number] || 0) + 1;
-        }
-        setDoublePickWeeksUsed(Object.values(weekCounts).filter(c => c >= 2).length);
+        setDoublePickWeeksUsed(teamsData.doubleWeeksUsed ?? 0);
+        setDoubleCapReached(Boolean(teamsData.doubleCapReached));
       }
     } catch (err) {
       setError('Failed to load games. Please try again.');
@@ -187,7 +182,8 @@ export default function WeekPicker() {
 
   const teamsRemaining = remainingTeams.length;
   const doublePickWeeksNeeded = Math.max(0, 5 - doublePickWeeksUsed);
-  const atDoubleCap = doublePickWeeksUsed >= 5 && myPicks.length >= 1;
+  // Another pick would be a sixth double, or this week already has its two.
+  const atDoubleCap = (doubleCapReached && myPicks.length >= 1) || myPicks.length >= 2;
 
   return (
     <div className="space-y-6">
