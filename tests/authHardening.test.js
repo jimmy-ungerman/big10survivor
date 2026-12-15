@@ -40,6 +40,40 @@ function client(app) {
   };
 }
 
+describe('registration rate limiting', () => {
+  let app, api;
+  const register = (name, o) => api.post('/auth/register', { username: name, password: 'hunter22', fullName: 'Some One' }, o);
+  const start = async limits => {
+    app = await startApp({ '/auth': createAuthRouter({ now: () => 1_000_000, clientIp: req => req.headers['x-test-ip'], limits }) });
+    api = client(app);
+  };
+  after(() => app?.close());
+  beforeEach(async () => { resetWorld(); await app?.close(); app = null; });
+
+  test('one address gets a few sign-ups per window, then a 429', async () => {
+    await start({ perPair: 3 });
+    for (const name of ['a1', 'a2', 'a3']) assert.equal((await register(name)).status, 200);
+    const blocked = await register('a4');
+    assert.equal(blocked.status, 429);
+    assert.ok(Number(blocked.headers.get('retry-after')) > 0);
+    assert.equal(query('SELECT COUNT(*) AS n FROM users').rows[0].n, 3);
+  });
+
+  test('another address is unaffected', async () => {
+    await start({ perPair: 1 });
+    assert.equal((await register('b1')).status, 200);
+    assert.equal((await register('b2')).status, 429);
+    assert.equal((await register('b3', { ip: '10.0.0.2' })).status, 200);
+  });
+
+  test('with LOGIN_LIMIT_BY=username the whole pool shares one budget', async () => {
+    await start({ by: 'username', perUser: 2 });
+    assert.equal((await register('c1')).status, 200);
+    assert.equal((await register('c2', { ip: '10.0.0.2' })).status, 200);
+    assert.equal((await register('c3', { ip: '10.0.0.3' })).status, 429);
+  });
+});
+
 describe('login rate limiting', () => {
   let app, api, clock;
   const start = async (limits = {}, extra = {}) => {

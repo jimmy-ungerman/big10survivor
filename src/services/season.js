@@ -121,6 +121,10 @@ export function lastEntryTime(year) {
   return new Date(Math.max(...rows.map(r => Date.parse(r.commence_time))));
 }
 
+function noAccountsYet() {
+  return query('SELECT 1 FROM users LIMIT 1').rows.length === 0;
+}
+
 export function getSeasonState(now = new Date()) {
   const row = getSeasonRow();
   const over = isSeasonOver(row.year, now);
@@ -138,7 +142,9 @@ export function getSeasonState(now = new Date()) {
     over,
     winners: winners.map(r => r.full_name || r.username),
     winnerIds: winners.map(r => r.id),
-    registrationOpen: !over && now < new Date(closesAt),
+    // With no accounts yet the first sign-up becomes the admin, so a fresh deploy
+    // (whose seeded deadline may already have passed) must be able to take it.
+    registrationOpen: !over && (now < new Date(closesAt) || noAccountsYet()),
   };
 }
 

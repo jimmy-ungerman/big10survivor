@@ -5,6 +5,7 @@ import { test, describe, before, after, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { voidPicksOnCancelledGames } from '../src/services/cancelledGames.js';
 import { updateScores, applyEliminations } from '../src/jobs/scoreUpdater.js';
+import { submitPick } from '../src/services/pickSubmission.js';
 import { applyPlannedPicks } from '../src/jobs/autoPicker.js';
 import authRouter from '../src/routes/auth.js';
 import adminRouter from '../src/routes/admin.js';
@@ -19,6 +20,20 @@ beforeEach(() => { for (const t of triggers) query(`DROP TRIGGER IF EXISTS ${t}`
 after(() => { for (const t of triggers) query(`DROP TRIGGER IF EXISTS ${t}`); });
 
 const quiet = () => mock.method(console, 'error', () => {});
+
+describe('submitPick', () => {
+  test('is atomic: a failure after the insert leaves nothing behind', () => {
+    const user = addUser();
+    const g = addGame({ week: 1, home: 'Michigan', away: 'Purdue' });
+    // The pick vanishes straight after insert, so building the result fails; the
+    // marker row written in the same trigger must go with the transaction.
+    failWhen('tr_pick_atomic', `AFTER INSERT ON picks BEGIN
+      INSERT INTO split_votes (user_id, season, week_number, vote) VALUES (NEW.user_id, NEW.season, NEW.week_number, 1);
+      DELETE FROM picks WHERE id = NEW.id; END`);
+    assert.throws(() => submitPick({ userId: user, gameId: g, pickedTeam: 'home' }), TypeError);
+    assert.equal(n('SELECT COUNT(*) AS n FROM split_votes'), 0);
+  });
+});
 
 describe('a failure partway through leaves nothing half done', () => {
   test('voiding cancelled picks', () => {

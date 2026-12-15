@@ -1,4 +1,4 @@
-import { query } from '../db/index.js';
+import { query, transaction } from '../db/index.js';
 import { isBigTenTeam, normalizeBigTenName } from './espn.js';
 import { currentSeason, getEntry, isSeasonOver } from './season.js';
 import { getCurrentWeek } from './schedule.js';
@@ -16,7 +16,13 @@ export class PickError extends Error {
 // planned-pick auto-submitter (jobs/autoPicker.js), so both paths enforce
 // identical pool rules — used-team, weekly cap, double-pick cap, elimination,
 // kickoff lock — with no risk of the two drifting apart.
-export function submitPick({ userId, gameId, pickedTeam }) {
+export function submitPick(args) {
+  // The rule checks and the insert stand or fall together, so they can never be
+  // separated by another write (nested calls, like the auto-picker's, join in).
+  return transaction(() => submitPickInTransaction(args));
+}
+
+function submitPickInTransaction({ userId, gameId, pickedTeam }) {
   if (!gameId || !pickedTeam) {
     throw new PickError(400, 'gameId and pickedTeam required');
   }

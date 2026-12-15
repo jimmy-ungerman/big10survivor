@@ -5,7 +5,13 @@ export const REGULAR_SEASON_WEEKS = 13;
 // Later seasons get their entry fee and sign-up deadline from the Admin tab.
 
 // Buy-in per player, in dollars.
-export const ENTRY_FEE = Number(process.env.ENTRY_FEE) || 25;
+// 0 is a valid (free) pool; only an unset, blank, negative or non-numeric value falls back to 25.
+export function parseEntryFee(raw) {
+  if (raw === undefined || raw.trim() === '') return 25;
+  const fee = Number(raw);
+  return Number.isFinite(fee) && fee >= 0 ? fee : 25;
+}
+export const ENTRY_FEE = parseEntryFee(process.env.ENTRY_FEE);
 
 // Default: Saturday Sept 5, 2026 at 11:00 AM Eastern (EDT, UTC-4).
 export const REGISTRATION_CLOSES_AT = new Date(

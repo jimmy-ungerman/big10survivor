@@ -124,17 +124,28 @@ export function ensureVoidedWasDoubleColumn(database = db) {
   }
 }
 
+// Runs one `ALTER TABLE ... ADD COLUMN`. A column that is already there is the
+// normal case on every boot after the first; any other failure (a locked
+// database, a typo) must stop startup instead of silently skipping the column.
+export function addColumnIfMissing(sql) {
+  try {
+    db.exec(sql);
+  } catch (err) {
+    if (!/duplicate column name/i.test(err.message)) throw err;
+  }
+}
+
 export function initDb() {
   const schema = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
   db.exec(schema);
 
   // Migrations for columns added after initial release
-  try { db.exec('ALTER TABLE users ADD COLUMN is_paid INTEGER DEFAULT 0'); } catch {}
-  try { db.exec('ALTER TABLE users ADD COLUMN full_name TEXT'); } catch {}
-  try { db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER DEFAULT 0'); } catch {}
+  addColumnIfMissing('ALTER TABLE users ADD COLUMN is_paid INTEGER DEFAULT 0');
+  addColumnIfMissing('ALTER TABLE users ADD COLUMN full_name TEXT');
+  addColumnIfMissing('ALTER TABLE users ADD COLUMN must_change_password INTEGER DEFAULT 0');
   ensureTokenVersionColumn();
-  try { db.exec('ALTER TABLE games ADD COLUMN home_rank INTEGER'); } catch {}
-  try { db.exec('ALTER TABLE games ADD COLUMN away_rank INTEGER'); } catch {}
+  addColumnIfMissing('ALTER TABLE games ADD COLUMN home_rank INTEGER');
+  addColumnIfMissing('ALTER TABLE games ADD COLUMN away_rank INTEGER');
   try {
     db.exec(`CREATE TABLE IF NOT EXISTS split_votes (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

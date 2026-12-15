@@ -32,6 +32,10 @@ export function createAuthRouter({ now, clientIp: injectedClientIp, limits: limi
   const clientIp = injectedClientIp ?? createClientIp({ by: limits.by });
   const loginAttempts = createAttemptLimiter({ now, limits });
   // Guessing the current password through a hijacked session: a small budget per account.
+  // Every sign-up costs a bcrypt hash and a permanent row, so each attempt that
+  // gets this far counts and none is refunded. perUser is the whole pool's budget
+  // (it is the only limit that applies with LOGIN_LIMIT_BY=username).
+  const registerAttempts = createAttemptLimiter({ now, limits: { perUser: 50, ...limits } });
   const passwordAttempts = createAttemptLimiter({ now, limits: { perUser: 5 } });
 
   router.get('/registration-status', (req, res) => {
@@ -52,6 +56,9 @@ export function createAuthRouter({ now, clientIp: injectedClientIp, limits: limi
     if (findUserByUsername(username)) {
       return res.status(409).json({ error: 'Username already taken' });
     }
+
+    const attempt = registerAttempts.begin(clientIp(req), 'register');
+    if (attempt.blocked) return tooManyAttempts(res, attempt);
 
     const passwordHash = await bcrypt.hash(password, 10);
 

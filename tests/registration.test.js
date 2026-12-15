@@ -1,11 +1,14 @@
-import { resetWorld, addUser, startApp, query, YEAR } from './helpers.js';
+import { resetWorld, addUser, addGame, startApp, query, YEAR, HOUR } from './helpers.js';
 import bcrypt from 'bcryptjs';
 import { ensureUsernameIndex } from '../src/db/index.js';
 import { DatabaseSync } from 'node:sqlite';
 import { test, describe, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import authRouter from '../src/routes/auth.js';
+import { createAuthRouter } from '../src/routes/auth.js';
 import adminRouter from '../src/routes/admin.js';
+
+// These suites register dozens of players from one address; the limiter has its own tests.
+const authRouter = createAuthRouter({ limits: { perPair: 1e6, perIp: 1e6, perUser: 1e6 } });
 
 const body = (o = {}) => ({ username: 'jimmy', password: 'hunter22', fullName: 'Jimmy U', ...o });
 const userCount = () => query('SELECT COUNT(*) AS n FROM users').rows[0].n;
@@ -142,13 +145,40 @@ describe('registration edge cases', () => {
   beforeEach(resetWorld);
 
   test('registration closing while the password is hashing is a 403 and creates nothing', async () => {
+    addUser(); // with no accounts at all, sign-ups stay open (see below)
     const pending = app.anon.post('/auth/register', body({ username: 'late' }));
     await sleep(15); // bcrypt (cost 10) takes far longer than this
     query('UPDATE seasons SET registration_closes_at = $1 WHERE year = $2', [new Date(Date.now() - 1000).toISOString(), YEAR]);
     const res = await pending;
     assert.equal(res.status, 403);
-    assert.equal(userCount(), 0);
-    assert.equal(query('SELECT COUNT(*) AS n FROM season_entries').rows[0].n, 0);
+    assert.equal(userCount(), 1);
+    assert.equal(query('SELECT COUNT(*) AS n FROM season_entries').rows[0].n, 1);
+  });
+
+  describe('a database with no accounts yet', () => {
+    const pastDeadline = () => query('UPDATE seasons SET registration_closes_at = $1 WHERE year = $2',
+      [new Date(Date.now() - HOUR).toISOString(), YEAR]);
+
+    test('stays open past the deadline, so the first admin can be created', async () => {
+      pastDeadline();
+      const res = await app.anon.post('/auth/register', body({ username: 'first' }));
+      assert.equal(res.status, 200);
+      assert.equal(adminCount(), 1);
+    });
+
+    test('closes again once that first account exists', async () => {
+      pastDeadline();
+      await app.anon.post('/auth/register', body({ username: 'first' }));
+      assert.equal((await app.anon.post('/auth/register', body({ username: 'second' }))).status, 403);
+    });
+
+    test('is still closed when the season is over', async () => {
+      pastDeadline();
+      for (let week = 1; week <= 13; week++) {
+        addGame({ week, home: 'Michigan', away: 'Akron Zips', status: 'complete', startsIn: -HOUR, homeScore: 1, awayScore: 0 });
+      }
+      assert.equal((await app.anon.get('/auth/registration-status')).body.open, false);
+    });
   });
 
   describe('legacy data the unique index would normally prevent', () => {
