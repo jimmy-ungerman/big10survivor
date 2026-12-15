@@ -2,6 +2,7 @@ import { resetWorld, addUser, addGame, addPick, finishGame, query, YEAR, HOUR } 
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { submitPick, PickError } from '../src/services/pickSubmission.js';
+import { voidPicksOnCancelledGames } from '../src/services/cancelledGames.js';
 
 const rejects = (fn, status, re) =>
   assert.throws(fn, e => e instanceof PickError && e.status === status && re.test(e.message), `expected ${status} ${re}`);
@@ -102,6 +103,12 @@ describe('submitPick', () => {
     });
   });
 
+  test('a game whose kickoff time cannot be read is treated as locked', () => {
+    const g = addGame({ home: 'Michigan', away: 'Akron Zips' });
+    query("UPDATE games SET commence_time = '' WHERE id = $1", [g]);
+    rejects(() => submitPick({ userId: user, gameId: g, pickedTeam: 'home' }), 400, /locked/);
+  });
+
   describe('weekly and double-pick limits', () => {
     test('allows two picks in a week but not three', () => {
       const g1 = addGame({ home: 'Michigan', away: 'Akron Zips' });
@@ -126,6 +133,69 @@ describe('submitPick', () => {
       const b = addGame({ week: 6, home: 'Purdue', away: 'Akron Zips' });
       submitPick({ userId: user, gameId: a, pickedTeam: 'home' }); // first pick of week 6 is fine
       rejects(() => submitPick({ userId: user, gameId: b, pickedTeam: 'home' }), 400, /all 5 double-pick weeks/);
+    });
+
+    describe('a pick voided by a cancellation', () => {
+      const teams = ['Illinois', 'Indiana', 'Iowa', 'Maryland', 'Michigan', 'Michigan State', 'Minnesota', 'Nebraska', 'Northwestern', 'Ohio State'];
+      // Double weeks 1..doubles, all final. The last one's second game is cancelled
+      // and its pick voided, leaving that week with one pick and one voided.
+      function playDoubleWeeks(doubles) {
+        for (let w = 1; w <= doubles; w++) {
+          for (const t of teams.slice((w - 1) * 2, w * 2)) {
+            const g = addGame({ week: w, home: t, away: 'Akron Zips' });
+            addPick(user, g, 'home', 'win');
+            finishGame(g, 20, 10);
+          }
+        }
+        query("UPDATE games SET status = 'cancelled', home_score = NULL, away_score = NULL WHERE id = (SELECT game_id FROM picks WHERE user_id = $1 AND week_number = $2 ORDER BY id DESC LIMIT 1)", [user, doubles]);
+        voidPicksOnCancelledGames();
+      }
+
+      test('still counts as a double week toward the cap', () => {
+        playDoubleWeeks(5);
+        const a = addGame({ week: 6, home: 'Penn State', away: 'Akron Zips' });
+        const b = addGame({ week: 6, home: 'Purdue', away: 'Akron Zips' });
+        submitPick({ userId: user, gameId: a, pickedTeam: 'home' });
+        rejects(() => submitPick({ userId: user, gameId: b, pickedTeam: 'home' }), 400, /all 5 double-pick weeks/);
+      });
+
+      const cancel = gameId => {
+        query("UPDATE games SET status = 'cancelled' WHERE id = $1", [gameId]);
+        voidPicksOnCancelledGames();
+      };
+
+      test('a cancelled single pick and its replacement are not a double week', () => {
+        playDoubleWeeks(4);
+        const first = addGame({ week: 5, home: 'Penn State', away: 'Akron Zips' });
+        submitPick({ userId: user, gameId: first, pickedTeam: 'home' });
+        cancel(first);
+        const replacement = addGame({ week: 5, home: 'Purdue', away: 'Akron Zips' });
+        submitPick({ userId: user, gameId: replacement, pickedTeam: 'home' });
+        finishGame(replacement, 20, 10);
+        // Week 5 only ever held one pick at a time, so a fifth genuine double is still open.
+        const a = addGame({ week: 6, home: 'Rutgers', away: 'Akron Zips' });
+        const b = addGame({ week: 6, home: 'Wisconsin', away: 'Akron Zips' });
+        submitPick({ userId: user, gameId: a, pickedTeam: 'home' });
+        submitPick({ userId: user, gameId: b, pickedTeam: 'home' });
+        assert.equal(query('SELECT COUNT(*) AS n FROM picks WHERE user_id = $1 AND week_number = 6', [user]).rows[0].n, 2);
+      });
+
+      test('two double-pick games cancelled together still charge the week', () => {
+        playDoubleWeeks(5);
+        const other = query('SELECT game_id FROM picks WHERE user_id = $1 AND week_number = 5', [user]).rows[0].game_id;
+        cancel(other); // the surviving pick goes too: the week is empty but was a double
+        const a = addGame({ week: 6, home: 'Penn State', away: 'Akron Zips' });
+        const b = addGame({ week: 6, home: 'Purdue', away: 'Akron Zips' });
+        submitPick({ userId: user, gameId: a, pickedTeam: 'home' });
+        rejects(() => submitPick({ userId: user, gameId: b, pickedTeam: 'home' }), 400, /all 5 double-pick weeks/);
+      });
+
+      test('does not stop the voided week itself from being doubled again', () => {
+        playDoubleWeeks(5);
+        const again = addGame({ week: 5, home: 'Penn State', away: 'Akron Zips' });
+        submitPick({ userId: user, gameId: again, pickedTeam: 'home' }); // week 5 is back to two picks
+        assert.equal(query('SELECT COUNT(*) AS n FROM picks WHERE user_id = $1 AND week_number = 5', [user]).rows[0].n, 2);
+      });
     });
   });
 });

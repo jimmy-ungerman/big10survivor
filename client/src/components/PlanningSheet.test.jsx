@@ -220,3 +220,20 @@ describe('Plan tab across tab switches and sign-ins', () => {
     expect(api.savePlan).toHaveBeenCalledTimes(1); // player 1's queued edit was never sent
   });
 });
+
+describe('double-pick weeks the server has charged', () => {
+  beforeEach(() => localStorage.clear());
+
+  test('a week a cancellation left with one pick still counts toward the five', async () => {
+    setup();
+    api.getMySeasonPicks.mockResolvedValue({ picks: [], doubledWeeks: [1] });
+    await mount();
+    expect(screen.getByText('4 more 2-team weeks needed')).toBeTruthy();
+  });
+
+  test('without charged weeks all five are still needed', async () => {
+    setup();
+    await mount();
+    expect(screen.getByText('5 more 2-team weeks needed')).toBeTruthy();
+  });
+});

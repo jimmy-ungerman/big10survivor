@@ -1,8 +1,9 @@
-import { resetWorld, addUser, addGame, addPick, finishGame, startApp, YEAR } from './helpers.js';
+import { resetWorld, addUser, addGame, addPick, finishGame, startApp, query, YEAR } from './helpers.js';
 import { test, describe, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { doublePickPlan } from '../src/services/doublePickPlan.js';
 import { submitPick } from '../src/services/pickSubmission.js';
+import { voidPicksOnCancelledGames } from '../src/services/cancelledGames.js';
 import picksRouter from '../src/routes/picks.js';
 import leaderboardRouter from '../src/routes/leaderboard.js';
 
@@ -42,6 +43,11 @@ describe('doublePickPlan', () => {
     const zero = planAfter({ singles: 8 });
     assert.equal(zero.status, 'urgent');
     assert.match(zero.message, /double-pick every remaining week/);
+  });
+
+  test('weeks charged by a cancelled double count as doubles even with one live pick', () => {
+    const plan = doublePickPlan({ week: 7, picksByWeek: { 1: 2, 2: 2, 3: 2, 4: 2, 5: 1, 6: 1 }, doubledWeeks: [1, 2, 3, 4, 5] });
+    assert.equal(plan.doublesLeft, 0);
   });
 
   test('flags when all 18 teams can no longer be used', () => {
@@ -117,6 +123,50 @@ describe('double-pick warning in the app', () => {
     const { body } = await app.as(user).get(`/picks/my-teams?season=${YEAR}`);
     assert.equal(body.doublePlan.status, 'low');
     assert.equal(body.doublePlan.singlesLeft, 2);
+  });
+
+  describe('after a cancellation voids half of a double week', () => {
+    // Weeks 1-5 double, then week 5's second game is cancelled; week 6 is open.
+    function setup() {
+      for (let w = 1; w <= 5; w++) {
+        for (const t of TEAMS.slice((w - 1) * 2, w * 2)) {
+          const g = addGame({ week: w, home: t, away: 'Akron Zips' });
+          addPick(user, g, 'home', 'win');
+          finishGame(g, 20, 10);
+        }
+      }
+      query("UPDATE games SET status = 'cancelled' WHERE id = (SELECT game_id FROM picks WHERE user_id = $1 AND week_number = 5 ORDER BY id DESC LIMIT 1)", [user]);
+      voidPicksOnCancelledGames();
+      addGame({ week: 6, home: 'Penn State', away: 'Akron Zips' });
+    }
+
+    test('/picks/my-teams charges the voided week and reports the cap', async () => {
+      setup();
+      const { body } = await app.as(user).get(`/picks/my-teams?season=${YEAR}`);
+      assert.equal(body.doubleWeeksUsed, 5);
+      assert.equal(body.doubleCapReached, true);
+      assert.equal(body.doublePlan.doublesLeft, 0);
+    });
+
+    test('the cap is not reached while the voided week itself is the open one', async () => {
+      setup();
+      addGame({ week: 5, home: 'Purdue', away: 'Akron Zips' }); // a replacement game keeps week 5 open
+      const { body } = await app.as(user).get(`/picks/my-teams?season=${YEAR}`);
+      assert.equal(body.doubleWeeksUsed, 5);
+      assert.equal(body.doubleCapReached, false); // the other four doubles leave room to re-double week 5
+    });
+
+    test('/picks/my-season lists the charged weeks', async () => {
+      setup();
+      const { body } = await app.as(user).get(`/picks/my-season?season=${YEAR}`);
+      assert.deepEqual(body.doubledWeeks, [1, 2, 3, 4, 5]);
+    });
+
+    test('the leaderboard plan agrees with the server', async () => {
+      setup();
+      const { body } = await app.as(user).get('/lb');
+      assert.equal(body.leaderboard.find(p => p.id === user).doublePlan.doublesLeft, 0);
+    });
   });
 
   test('the leaderboard returns each player\'s plan and drops needsDoublePick', async () => {

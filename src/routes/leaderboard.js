@@ -41,6 +41,16 @@ router.get('/', requireAuth, (req, res) => {
      ORDER BY p.week_number ASC, p.id ASC`,
     [currentSeason]
   );
+  // Weeks a cancellation voided half of a double. Earlier weeks only, so nothing
+  // about a pick that is still hidden can be read from it.
+  const voidedDoubles = new Map();
+  for (const row of query(
+    'SELECT user_id, week_number FROM voided_picks WHERE season = $1 AND was_double = 1 AND week_number < $2',
+    [currentSeason, currentWeek]
+  ).rows) {
+    if (!voidedDoubles.has(row.user_id)) voidedDoubles.set(row.user_id, new Set());
+    voidedDoubles.get(row.user_id).add(row.week_number);
+  }
   const picksByUser = new Map();
   for (const pick of everyPick) {
     if (!picksByUser.has(pick.user_id)) picksByUser.set(pick.user_id, []);
@@ -111,6 +121,10 @@ router.get('/', requireAuth, (req, res) => {
     const doublePlan = doublePickPlan({
       week: currentWeek,
       picksByWeek: Object.fromEntries(Object.entries(weekGroups).map(([w, picks]) => [w, picks.length])),
+      doubledWeeks: [
+        ...Object.entries(weekGroups).filter(([, picks]) => picks.length >= 2).map(([w]) => Number(w)),
+        ...(voidedDoubles.get(user.id) ?? []),
+      ],
     });
 
     // For eliminated players, find the losing picks from their eliminated week

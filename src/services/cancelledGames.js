@@ -13,11 +13,17 @@ export function voidPicksOnCancelledGames() {
 
   // Recording a pick as voided and removing it happen together, or not at all.
   transaction(() => {
+    // Whether each week was a double has to be read before the first delete.
+    const doubled = new Set(query(
+      `SELECT user_id || ':' || season || ':' || week_number AS k FROM picks
+       GROUP BY user_id, season, week_number HAVING COUNT(*) >= 2`
+    ).rows.map(r => r.k));
     for (const p of rows) {
       query(
-        `INSERT OR IGNORE INTO voided_picks (user_id, game_id, season, week_number, picked_team)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [p.user_id, p.game_id, p.season, p.week_number, p.picked_team]
+        `INSERT OR IGNORE INTO voided_picks (user_id, game_id, season, week_number, picked_team, was_double)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [p.user_id, p.game_id, p.season, p.week_number, p.picked_team,
+         doubled.has(`${p.user_id}:${p.season}:${p.week_number}`) ? 1 : 0]
       );
       query('DELETE FROM picks WHERE id = $1', [p.id]);
     }

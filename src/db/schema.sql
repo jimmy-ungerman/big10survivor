@@ -79,6 +79,9 @@ CREATE TABLE IF NOT EXISTS voided_picks (
   week_number INTEGER NOT NULL,
   picked_team TEXT NOT NULL CHECK(picked_team IN ('home', 'away')),
   voided_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  -- 1 if the player held two picks that week when this one was voided: the week
+  -- still counts toward the 5-double cap. A single pick voided and replaced doesn't.
+  was_double INTEGER NOT NULL DEFAULT 0,
   UNIQUE(user_id, game_id)
 );
 

@@ -3,7 +3,7 @@ import { isBigTenTeam, normalizeBigTenName } from './espn.js';
 import { currentSeason, getEntry, isSeasonOver } from './season.js';
 import { getCurrentWeek } from './schedule.js';
 import { isDeadGame } from './gameStatus.js';
-import { MAX_DOUBLE_WEEKS, doublePickPlan, pickCountsByWeek } from './doublePickPlan.js';
+import { MAX_DOUBLE_WEEKS, doublePickPlan, doubledWeeks, pickCountsByWeek } from './doublePickPlan.js';
 
 export class PickError extends Error {
   constructor(status, message) {
@@ -39,7 +39,8 @@ export function submitPick({ userId, gameId, pickedTeam }) {
   // Check game hasn't started
   const now = new Date();
   const kickoff = new Date(game.commence_time);
-  if (now >= kickoff) {
+  // An unreadable kickoff time compares false either way, so treat it as locked.
+  if (Number.isNaN(kickoff.getTime()) || now >= kickoff) {
     throw new PickError(400, 'Game has already started — picks are locked');
   }
 
@@ -106,16 +107,12 @@ export function submitPick({ userId, gameId, pickedTeam }) {
     throw new PickError(400, 'You can only make 2 picks per week');
   }
 
-  // If this would be a second pick this week (a double), enforce the 5-week cap
+  // If this would be a second pick this week (a double), enforce the 5-week cap.
+  // Weeks charged by a cancellation count too (see doubledWeeks). This week is
+  // left out: if it is charged already, doubling it again costs nothing more.
   if (weekPicks.length === 1) {
-    const { rows: doubleWeeks } = query(
-      `SELECT week_number FROM picks
-       WHERE user_id = $1 AND season = $2
-       GROUP BY week_number
-       HAVING COUNT(*) >= 2`,
-      [userId, game.season]
-    );
-    if (doubleWeeks.length >= MAX_DOUBLE_WEEKS) {
+    const others = doubledWeeks(userId, game.season).filter(w => w !== game.week_number);
+    if (others.length >= MAX_DOUBLE_WEEKS) {
       throw new PickError(400, 'You have already used all 5 double-pick weeks this season');
     }
   }
@@ -138,6 +135,7 @@ export function submitPick({ userId, gameId, pickedTeam }) {
   const { message: warning } = doublePickPlan({
     week: game.week_number,
     picksByWeek: pickCountsByWeek(userId, game.season),
+    doubledWeeks: doubledWeeks(userId, game.season),
   });
 
   const pick = newPick[0];

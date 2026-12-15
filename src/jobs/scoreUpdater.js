@@ -146,7 +146,8 @@ function applyEliminationsInTransaction(season, resolvedWeeks, now) {
   }
 
   const { rows: weeks } = query(
-    `SELECT week_number, MAX(commence_time) AS last_kickoff
+    `SELECT week_number, MAX(commence_time) AS last_kickoff,
+            MAX(CASE WHEN status != 'cancelled' THEN commence_time END) AS last_pickable_kickoff
      FROM games
      WHERE season = $1
      GROUP BY week_number
@@ -161,7 +162,9 @@ function applyEliminationsInTransaction(season, resolvedWeeks, now) {
     }
     // Once every game in the week has kicked off there's no chance left to pick.
     if (new Date(week.last_kickoff) <= now) {
-      eliminateMissingPicks(season, week.week_number);
+      // A cancelled game's listed kickoff never offered a chance to pick, so a
+      // late joiner's cutoff is the last game that could be picked.
+      eliminateMissingPicks(season, week.week_number, week.last_pickable_kickoff ?? week.last_kickoff);
     }
   }
 }
@@ -205,17 +208,20 @@ function checkEliminations(season, weekNumber) {
 // A player who never submits a pick for a week isn't caught by checkEliminations
 // (which only looks at losses on existing pick rows). Any active user with zero
 // picks for a week that has fully kicked off has effectively picked nothing.
-function eliminateMissingPicks(season, weekNumber) {
+// Players who joined after the week's last kickoff (the admin can add them late)
+// never had a chance to pick, so that week doesn't count against them.
+function eliminateMissingPicks(season, weekNumber, lastKickoff) {
   const { rows: missing } = query(
     `SELECT user_id AS id FROM season_entries
      WHERE season = $2 AND is_eliminated = 0
+       AND julianday(joined_at) <= julianday($3)
        AND user_id NOT IN (
          SELECT DISTINCT user_id FROM picks WHERE week_number = $1 AND season = $2
        )
        AND user_id NOT IN (
          SELECT user_id FROM voided_picks WHERE week_number = $1 AND season = $2
        )`,
-    [weekNumber, season]
+    [weekNumber, season, lastKickoff]
   );
 
   for (const user of missing) {
