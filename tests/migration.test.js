@@ -46,3 +46,12 @@ test('an existing column is left alone', () => {
   };
   assert.doesNotThrow(() => ensureTokenVersionColumn(present));
 });
+
+test('addColumnIfMissing ignores a column that exists but not any other failure', async () => {
+  const { initDb, addColumnIfMissing, query } = await import('../src/db/index.js');
+  initDb();
+  addColumnIfMissing('ALTER TABLE users ADD COLUMN is_paid INTEGER DEFAULT 0'); // already there
+  assert.throws(() => addColumnIfMissing('ALTER TABLE no_such_table ADD COLUMN x INTEGER'), /no such table/);
+  assert.throws(() => addColumnIfMissing('ALTER TABLE users ADD COLUMN y INTEGER NOT NULL'), /NOT NULL/);
+  assert.ok(query('SELECT 1 AS ok').rows.length);
+});

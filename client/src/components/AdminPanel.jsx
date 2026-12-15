@@ -6,9 +6,9 @@ import OpenSeasonForm from './OpenSeasonForm.jsx';
 
 function generateTempPassword() {
   const chars = 'abcdefghijkmnpqrstuvwxyz23456789';
-  let s = '';
-  for (let i = 0; i < 6; i++) s += chars[Math.floor(Math.random() * chars.length)];
-  return `b10-${s}`;
+  // 32 characters divide 256 evenly, so a random byte maps to one with no bias.
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
+  return `b10-${Array.from(bytes, b => chars[b % chars.length]).join('')}`;
 }
 
 function StatusBadge({ player }) {

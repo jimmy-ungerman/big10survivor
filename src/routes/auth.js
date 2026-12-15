@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { query, transaction } from '../db/index.js';
 import { requireAuth, authenticate, DUMMY_PASSWORD_HASH } from '../middleware/auth.js';
 import { createAttemptLimiter, createClientIp } from '../middleware/rateLimit.js';
@@ -24,25 +25,64 @@ function tooManyAttempts(res, { retryAfterSeconds }) {
   });
 }
 
-// `now`, `clientIp` and `limits` are injectable so tests can move the clock and
-// pretend to be different addresses.
-export function createAuthRouter({ now, clientIp: injectedClientIp, limits: limitOverrides } = {}) {
+// Bcrypt hashes are CPU-bound: this many at once is plenty for a pool this size.
+const MAX_CONCURRENT_HASHES = 4;
+
+// Whether `given` is the operator's token. Both sides are hashed first so the
+// comparison is constant-length and constant-time.
+function tokenMatches(expected, given) {
+  if (!expected || typeof given !== 'string') return false;
+  const digest = value => createHash('sha256').update(value).digest();
+  return timingSafeEqual(digest(expected), digest(given));
+}
+
+// `now`, `clientIp`, `limits`, `env` and the hashing are injectable so tests can move the
+// clock, pretend to be different addresses, and run as a production or dev deployment.
+export function createAuthRouter({
+  now, clientIp: injectedClientIp, limits: limitOverrides, env = process.env,
+  hashPassword = password => bcrypt.hash(password, 10), maxConcurrentHashes = MAX_CONCURRENT_HASHES,
+} = {}) {
   const router = Router();
   const limits = { by: process.env.LOGIN_LIMIT_BY || undefined, ...limitOverrides };
   const clientIp = injectedClientIp ?? createClientIp({ by: limits.by });
   const loginAttempts = createAttemptLimiter({ now, limits });
   // Guessing the current password through a hijacked session: a small budget per account.
+  // Every sign-up costs a bcrypt hash and a permanent row, so each attempt that gets this
+  // far counts and none is refunded. Always per address, whatever LOGIN_LIMIT_BY says: a
+  // budget shared by everyone would let one caller lock every other player out of signing up.
+  const registerClientIp = injectedClientIp ?? createClientIp({ by: 'address' });
+  const registerAttempts = createAttemptLimiter({ now, limits: { ...limits, by: 'address', perUser: Infinity } });
+  // The cap that does bound the CPU is on hashes in flight: over it, a request is turned
+  // away at once instead of queueing, and nobody is locked out.
+  let hashing = 0;
+
+  // Who may create an account right now, decided from the live state. An empty database
+  // would hand the first caller the admin account, so there (in production) only the
+  // operator's BOOTSTRAP_TOKEN will do. With the token an operator can also create that
+  // first admin after the deadline; that account isn't entered in the locked pool.
+  function signupRule(setupToken) {
+    const empty = userCount() === 0;
+    const operator = empty && tokenMatches(env.BOOTSTRAP_TOKEN, setupToken);
+    if (empty && env.NODE_ENV === 'production' && !operator) return { allowed: false };
+    if (getSeasonState().registrationOpen) return { allowed: true, enroll: true };
+    if (operator) return { allowed: true, enroll: false };
+    return { allowed: false };
+  }
+  const closed = res => res.status(403).json({ error: 'Registration is closed — sign-ups have been locked for the season' });
   const passwordAttempts = createAttemptLimiter({ now, limits: { perUser: 5 } });
 
   router.get('/registration-status', (req, res) => {
     const season = getSeasonState();
-    res.json({ open: season.registrationOpen, closesAt: season.closesAt, season: season.year });
+    // An empty production database is claimed with the operator's token, not by sign-up.
+    const awaitingOperator = env.NODE_ENV === 'production' && userCount() === 0;
+    res.json({ open: season.registrationOpen && !awaitingOperator, closesAt: season.closesAt, season: season.year });
   });
 
   router.post('/register', async (req, res) => {
-    if (!getSeasonState().registrationOpen) {
-      return res.status(403).json({ error: 'Registration is closed — sign-ups have been locked for the season' });
-    }
+    const { setupToken } = req.body ?? {};
+    // Turn away what can't succeed before spending anything. A request that might carry the
+    // operator's token goes on, so wrong guesses are counted by the limiter below.
+    if (!signupRule(setupToken).allowed && !(userCount() === 0 && env.BOOTSTRAP_TOKEN)) return closed(res);
 
     const parsed = parseNewAccount(req.body);
     if (parsed.error) return res.status(400).json({ error: parsed.error });
@@ -53,21 +93,35 @@ export function createAuthRouter({ now, clientIp: injectedClientIp, limits: limi
       return res.status(409).json({ error: 'Username already taken' });
     }
 
-    const passwordHash = await bcrypt.hash(password, 10);
+    const attempt = registerAttempts.begin(registerClientIp(req), 'register');
+    if (attempt.blocked) return tooManyAttempts(res, attempt);
+    if (!signupRule(setupToken).allowed) return closed(res);
 
-    // Nothing below awaits, so the "first user is admin" decision and the insert
-    // (which re-checks the name) can't interleave with a sign-up that was hashing too.
-    if (!getSeasonState().registrationOpen) {
-      return res.status(403).json({ error: 'Registration is closed — sign-ups have been locked for the season' });
+    if (hashing >= maxConcurrentHashes) {
+      res.set('Retry-After', '1');
+      return res.status(503).json({ error: 'Sign-ups are busy right now. Try again in a moment.' });
     }
-    const isAdmin = userCount() === 0;
+    hashing += 1;
+    let passwordHash;
+    try {
+      passwordHash = await hashPassword(password);
+    } finally {
+      hashing -= 1;
+    }
+
+    // Nothing below awaits, so the rule, the "first user is admin" decision and the insert
+    // (which re-checks the name) can't interleave with a sign-up that was hashing too.
     // Signing up also joins the season that's open: the account and its entry are
     // created together, so a failure can't leave an account that isn't in the pool.
+    let denied = false;
     const userId = transaction(() => {
-      const id = createUser({ username, passwordHash, fullName, isAdmin });
-      if (id !== null) addEntry(id, getSeasonState().year);
+      const rule = signupRule(setupToken);
+      if (!rule.allowed) { denied = true; return null; }
+      const id = createUser({ username, passwordHash, fullName, isAdmin: userCount() === 0 });
+      if (id !== null && rule.enroll) addEntry(id, getSeasonState().year);
       return id;
     });
+    if (denied) return closed(res);
     if (userId === null) {
       return res.status(409).json({ error: 'Username already taken' });
     }

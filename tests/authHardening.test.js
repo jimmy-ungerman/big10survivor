@@ -40,6 +40,75 @@ function client(app) {
   };
 }
 
+// Polls until `cond()` holds, failing instead of hanging if it never does.
+async function until(cond, ms = 3000) {
+  const deadline = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error('timed out waiting for the condition');
+    await new Promise(r => setTimeout(r, 5));
+  }
+}
+
+describe('registration rate limiting', () => {
+  let app, api;
+  const register = (name, o) => api.post('/auth/register', { username: name, password: 'hunter22', fullName: 'Some One' }, o);
+  const start = async limits => {
+    app = await startApp({ '/auth': createAuthRouter({ now: () => 1_000_000, clientIp: req => req.headers['x-test-ip'], limits }) });
+    api = client(app);
+  };
+  after(() => app?.close());
+  beforeEach(async () => { resetWorld(); await app?.close(); app = null; });
+
+  test('one address gets a few sign-ups per window, then a 429', async () => {
+    await start({ perPair: 3 });
+    for (const name of ['a1', 'a2', 'a3']) assert.equal((await register(name)).status, 200);
+    const blocked = await register('a4');
+    assert.equal(blocked.status, 429);
+    assert.ok(Number(blocked.headers.get('retry-after')) > 0);
+    assert.equal(query('SELECT COUNT(*) AS n FROM users').rows[0].n, 3);
+  });
+
+  test('another address is unaffected', async () => {
+    await start({ perPair: 1 });
+    assert.equal((await register('b1')).status, 200);
+    assert.equal((await register('b2')).status, 429);
+    assert.equal((await register('b3', { ip: '10.0.0.2' })).status, 200);
+  });
+
+  test('with LOGIN_LIMIT_BY=username one address still cannot exhaust everyone else\'s sign-ups', async () => {
+    await start({ by: 'username', perPair: 2 });
+    assert.equal((await register('c1')).status, 200);
+    assert.equal((await register('c2')).status, 200);
+    assert.equal((await register('c3')).status, 429);
+    assert.equal((await register('c4', { ip: '10.0.0.2' })).status, 200);
+  });
+
+  test('too many hashes at once are turned away at once, not locked out for the window', async () => {
+    const release = [];
+    app = await startApp({ '/auth': createAuthRouter({
+      now: () => 1_000_000, clientIp: req => req.headers['x-test-ip'], limits: { perPair: 100, perIp: 100 },
+      maxConcurrentHashes: 2, hashPassword: () => new Promise(resolve => release.push(() => resolve('hash'))),
+    }) });
+    api = client(app);
+    const pending = ['d1', 'd2'].map(name => register(name, { ip: `10.0.1.${name.slice(1)}` }));
+    await until(() => release.length >= 2);
+    // Without a cap this request would wait on a hash that is never released.
+    const turnedAway = await Promise.race([
+      register('d3', { ip: '10.0.1.3' }),
+      new Promise(resolve => setTimeout(() => resolve({ status: 'still waiting', headers: new Headers() }), 1500)),
+    ]);
+    assert.equal(turnedAway.status, 503);
+    assert.ok(Number(turnedAway.headers.get('retry-after')) > 0);
+    release.forEach(r => r());
+    assert.deepEqual((await Promise.all(pending)).map(r => r.status), [200, 200]);
+    // the slots are free again
+    const again = register('d4', { ip: '10.0.1.4' });
+    await until(() => release.length >= 3);
+    release[2]();
+    assert.equal((await again).status, 200);
+  });
+});
+
 describe('login rate limiting', () => {
   let app, api, clock;
   const start = async (limits = {}, extra = {}) => {
