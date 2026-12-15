@@ -5,6 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, describe, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAuthRouter } from '../src/routes/auth.js';
+import { applyEliminations } from '../src/jobs/scoreUpdater.js';
+import { getSeasonState } from '../src/services/season.js';
 import adminRouter from '../src/routes/admin.js';
 
 // These suites register dozens of players from one address; the limiter has its own tests.
@@ -145,39 +147,122 @@ describe('registration edge cases', () => {
   beforeEach(resetWorld);
 
   test('registration closing while the password is hashing is a 403 and creates nothing', async () => {
-    addUser(); // with no accounts at all, sign-ups stay open (see below)
     const pending = app.anon.post('/auth/register', body({ username: 'late' }));
     await sleep(15); // bcrypt (cost 10) takes far longer than this
     query('UPDATE seasons SET registration_closes_at = $1 WHERE year = $2', [new Date(Date.now() - 1000).toISOString(), YEAR]);
     const res = await pending;
     assert.equal(res.status, 403);
-    assert.equal(userCount(), 1);
-    assert.equal(query('SELECT COUNT(*) AS n FROM season_entries').rows[0].n, 1);
+    assert.equal(userCount(), 0);
+    assert.equal(query('SELECT COUNT(*) AS n FROM season_entries').rows[0].n, 0);
   });
 
-  describe('a database with no accounts yet', () => {
+  describe('creating the first admin on an empty database', () => {
+    const TOKEN = 'operator-secret-token';
+    const generous = { perPair: 1e6, perIp: 1e6 };
+    let boot;
+    const start = async env => {
+      await boot?.close();
+      boot = await startApp({ '/auth': createAuthRouter({ env, limits: generous }) });
+    };
+    after(() => boot?.close());
     const pastDeadline = () => query('UPDATE seasons SET registration_closes_at = $1 WHERE year = $2',
       [new Date(Date.now() - HOUR).toISOString(), YEAR]);
+    const reg = (name, extra = {}) => boot.anon.post('/auth/register', body({ username: name, ...extra }));
+    const entries = () => query('SELECT COUNT(*) AS n FROM season_entries').rows[0].n;
+    const PROD = { NODE_ENV: 'production', BOOTSTRAP_TOKEN: TOKEN };
 
-    test('stays open past the deadline, so the first admin can be created', async () => {
-      pastDeadline();
-      const res = await app.anon.post('/auth/register', body({ username: 'first' }));
-      assert.equal(res.status, 200);
+    describe('in production', () => {
+      beforeEach(() => start(PROD));
+
+      test('anonymous sign-up cannot claim an empty database, even before the deadline', async () => {
+        assert.equal((await reg('first')).status, 403);
+        assert.equal(userCount(), 0);
+      });
+
+      test('a wrong token cannot either', async () => {
+        assert.equal((await reg('first', { setupToken: 'guess' })).status, 403);
+        assert.equal((await reg('first', { setupToken: 12345 })).status, 403);
+        assert.equal(userCount(), 0);
+      });
+
+      test('the token creates the first admin and enrols them while sign-ups are open', async () => {
+        const res = await reg('first', { setupToken: TOKEN });
+        assert.equal(res.status, 200);
+        assert.equal(adminCount(), 1);
+        assert.equal(entries(), 1);
+      });
+
+      test('the status endpoint reports sign-ups closed until an account exists', async () => {
+        assert.equal((await boot.anon.get('/auth/registration-status')).body.open, false);
+        await reg('first', { setupToken: TOKEN });
+        assert.equal((await boot.anon.get('/auth/registration-status')).body.open, true);
+      });
+
+      test('once an account exists players sign up as before, with no token', async () => {
+        await reg('first', { setupToken: TOKEN });
+        const res = await reg('second');
+        assert.equal(res.status, 200);
+        assert.equal(adminCount(), 1);
+      });
+
+      test('the token does not reopen sign-ups after the deadline', async () => {
+        await reg('first', { setupToken: TOKEN });
+        pastDeadline();
+        assert.equal((await reg('second', { setupToken: TOKEN })).status, 403);
+      });
+
+      test('two simultaneous bootstrap requests make one admin', async () => {
+        const results = await Promise.all([reg('alice', { setupToken: TOKEN }), reg('bobby', { setupToken: TOKEN })]);
+        assert.deepEqual(results.map(r => r.status).sort(), [200, 200]); // both before the deadline: the second is an ordinary player
+        assert.equal(adminCount(), 1);
+      });
+
+      test('two simultaneous bootstrap requests past the deadline make one account', async () => {
+        pastDeadline();
+        const results = await Promise.all([reg('alice', { setupToken: TOKEN }), reg('bobby', { setupToken: TOKEN })]);
+        assert.deepEqual(results.map(r => r.status).sort(), [200, 403]);
+        assert.equal(userCount(), 1);
+        assert.equal(adminCount(), 1);
+      });
+    });
+
+    test('production with no BOOTSTRAP_TOKEN configured cannot bootstrap at all', async () => {
+      await start({ NODE_ENV: 'production' });
+      assert.equal((await reg('first')).status, 403);
+      assert.equal((await reg('first', { setupToken: '' })).status, 403);
+      assert.equal(userCount(), 0);
+    });
+
+    describe('past the deadline', () => {
+      beforeEach(async () => { await start({ BOOTSTRAP_TOKEN: TOKEN }); pastDeadline(); });
+
+      test('without the token sign-up stays closed', async () => {
+        assert.equal((await reg('first')).status, 403);
+        assert.equal(userCount(), 0);
+      });
+
+      test('the token makes an admin who is not enrolled in the closed season', async () => {
+        const res = await reg('first', { setupToken: TOKEN });
+        assert.equal(res.status, 200);
+        assert.equal(adminCount(), 1);
+        assert.equal(entries(), 0, 'no season entry: the pool has locked');
+        assert.equal(res.body.user.joined, false);
+      });
+
+      test('that admin is not eliminated for missing weeks they could not pick', async () => {
+        await reg('first', { setupToken: TOKEN });
+        addGame({ week: 1, home: 'Michigan', away: 'Akron Zips', status: 'complete', startsIn: -5 * HOUR, homeScore: 1, awayScore: 0 });
+        addGame({ week: 2, home: 'Iowa', away: 'Akron Zips', startsIn: 24 * HOUR });
+        applyEliminations(YEAR, new Set(), new Date());
+        assert.equal(entries(), 0);
+        assert.equal(getSeasonState().over, false);
+      });
+    });
+
+    test('outside production, with no token configured, ordinary rules apply', async () => {
+      await start({});
+      assert.equal((await reg('first')).status, 200); // open before the deadline: first user is admin
       assert.equal(adminCount(), 1);
-    });
-
-    test('closes again once that first account exists', async () => {
-      pastDeadline();
-      await app.anon.post('/auth/register', body({ username: 'first' }));
-      assert.equal((await app.anon.post('/auth/register', body({ username: 'second' }))).status, 403);
-    });
-
-    test('is still closed when the season is over', async () => {
-      pastDeadline();
-      for (let week = 1; week <= 13; week++) {
-        addGame({ week, home: 'Michigan', away: 'Akron Zips', status: 'complete', startsIn: -HOUR, homeScore: 1, awayScore: 0 });
-      }
-      assert.equal((await app.anon.get('/auth/registration-status')).body.open, false);
     });
   });
 

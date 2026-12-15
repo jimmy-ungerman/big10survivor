@@ -2,6 +2,10 @@ import { resetWorld, addUser, addGame, startApp, tokenFor } from './helpers.js';
 import { test, describe, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import jwt from 'jsonwebtoken';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { resolveJwtSecret, DEV_JWT_SECRET, parseEntryFee } from '../src/config.js';
 import gamesRouter from '../src/routes/games.js';
 import adminRouter from '../src/routes/admin.js';
@@ -21,6 +25,23 @@ describe('parseEntryFee', () => {
   test('falls back to 25 for junk or a negative amount', () => {
     for (const bad of ['abc', '-5', 'NaN', 'Infinity']) assert.equal(parseEntryFee(bad), 25, bad);
   });
+});
+
+describe('ENTRY_FEE at startup', () => {
+  // A fresh process on an empty database: the seeded season carries the configured fee.
+  const seededFee = fee => {
+    const dir = mkdtempSync(join(tmpdir(), 'b10-fee-'));
+    try {
+      const script = "const { initDb, query } = await import('./src/db/index.js'); initDb(); console.log(JSON.stringify(query('SELECT entry_fee FROM seasons').rows));";
+      const env = { ...process.env, DB_PATH: join(dir, 'fee.db'), JWT_SECRET: 'test-secret' };
+      if (fee === undefined) delete env.ENTRY_FEE; else env.ENTRY_FEE = fee;
+      const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { env, cwd: process.cwd(), encoding: 'utf8' });
+      return JSON.parse(out.trim().split('\n').at(-1))[0].entry_fee;
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  test('ENTRY_FEE=0 seeds a free pool', () => assert.equal(seededFee('0'), 0));
+  test('ENTRY_FEE=40 seeds 40', () => assert.equal(seededFee('40'), 40));
+  test('unset seeds 25', () => assert.equal(seededFee(undefined), 25));
 });
 
 describe('resolveJwtSecret', () => {

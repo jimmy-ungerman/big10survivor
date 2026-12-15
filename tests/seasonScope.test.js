@@ -68,8 +68,17 @@ describe('schedule routes never call ESPN', () => {
   test('GET /games and /games/schedule read the seeded table', async () => {
     const user = addUser();
     for (let week = 1; week <= 13; week++) addGame({ week, home: 'Michigan', away: 'Akron Zips', startsIn: week * 24 * HOUR });
-    assert.equal((await app.as(user).get('/games')).status, 200);
-    assert.equal((await app.as(user).get('/games/schedule')).status, 200);
+    const games = await app.as(user).get('/games');
+    const schedule = await app.as(user).get('/games/schedule');
+    assert.equal(games.status, 200);
+    assert.equal(schedule.status, 200);
     assert.deepEqual(outbound, []);
+    // ...and they serve the seeded rows, not an empty list.
+    assert.equal(games.body.week, 1);
+    assert.deepEqual(games.body.games.map(g => g.home_team), ['Michigan Wolverines']);
+    assert.deepEqual(Object.keys(schedule.body.schedule).map(Number), Array.from({ length: 13 }, (_, i) => i + 1));
+    for (const week of Object.values(schedule.body.schedule)) {
+      assert.deepEqual(week.map(g => g.homeTeam), ['Michigan Wolverines']);
+    }
   });
 });
