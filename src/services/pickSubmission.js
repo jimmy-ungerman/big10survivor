@@ -39,7 +39,8 @@ export function submitPick({ userId, gameId, pickedTeam }) {
   // Check game hasn't started
   const now = new Date();
   const kickoff = new Date(game.commence_time);
-  if (now >= kickoff) {
+  // An unreadable kickoff time compares false either way, so treat it as locked.
+  if (Number.isNaN(kickoff.getTime()) || now >= kickoff) {
     throw new PickError(400, 'Game has already started — picks are locked');
   }
 
@@ -106,14 +107,21 @@ export function submitPick({ userId, gameId, pickedTeam }) {
     throw new PickError(400, 'You can only make 2 picks per week');
   }
 
-  // If this would be a second pick this week (a double), enforce the 5-week cap
+  // If this would be a second pick this week (a double), enforce the 5-week cap.
+  // A pick voided by a cancellation still counts toward its week, or deleting it
+  // would free up a sixth double. This week is left out: it is already counted
+  // if it lost a pick, and not a double yet if it hasn't.
   if (weekPicks.length === 1) {
     const { rows: doubleWeeks } = query(
-      `SELECT week_number FROM picks
-       WHERE user_id = $1 AND season = $2
+      `SELECT week_number FROM (
+         SELECT week_number FROM picks WHERE user_id = $1 AND season = $2
+         UNION ALL
+         SELECT week_number FROM voided_picks WHERE user_id = $1 AND season = $2
+       )
+       WHERE week_number != $3
        GROUP BY week_number
        HAVING COUNT(*) >= 2`,
-      [userId, game.season]
+      [userId, game.season, game.week_number]
     );
     if (doubleWeeks.length >= MAX_DOUBLE_WEEKS) {
       throw new PickError(400, 'You have already used all 5 double-pick weeks this season');

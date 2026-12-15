@@ -48,13 +48,18 @@ export function resetWorld() {
 }
 
 let userSeq = 0;
-export function addUser({ admin = false, join = true } = {}) {
+// Players are entered long before any game by default, so they owe a pick for every
+// week that has kicked off. Pass `joinedAt` (a Date) to enter one later.
+export function addUser({ admin = false, join = true, joinedAt = new Date('2000-01-01T00:00:00Z') } = {}) {
   const name = `user${++userSeq}`;
   const id = Number(query(
     "INSERT INTO users (username, password_hash, full_name, is_admin) VALUES ($1, 'x', $2, $3)",
     [name, `User ${userSeq}`, admin ? 1 : 0]
   ).lastInsertRowid);
-  if (join) query('INSERT INTO season_entries (user_id, season) VALUES ($1, $2)', [id, YEAR]);
+  if (join) {
+    query('INSERT INTO season_entries (user_id, season, joined_at) VALUES ($1, $2, $3)',
+      [id, YEAR, joinedAt.toISOString().slice(0, 19).replace('T', ' ')]);
+  }
   return id;
 }
 

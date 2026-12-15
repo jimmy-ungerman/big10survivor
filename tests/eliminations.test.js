@@ -55,6 +55,21 @@ describe('applyEliminations', () => {
     assert.equal(entry(idle).eliminated_week, 1);
   });
 
+  test('a player who joined after a week fully kicked off is not eliminated for it', () => {
+    const [a, late] = [addUser(), addUser({ joinedAt: new Date(Date.now() - HOUR) })];
+    addPick(a, finishedGame(1, 'Michigan'), 'home', 'win'); // week 1 ended 5h ago, before `late` joined
+    applyEliminations(YEAR, resolved(1), NOW());
+    assert.equal(entry(late).is_eliminated, 0);
+  });
+
+  test('a late joiner is still eliminated for a week that kicked off after they joined', () => {
+    const [a, late] = [addUser(), addUser({ joinedAt: new Date(Date.now() - 10 * HOUR) })];
+    addPick(a, finishedGame(1, 'Michigan'), 'home', 'win'); // week 1 ended 5h ago, after `late` joined
+    applyEliminations(YEAR, resolved(1), NOW());
+    assert.equal(entry(late).is_eliminated, 1);
+    assert.equal(entry(late).eliminated_week, 1);
+  });
+
   test('a missing pick is not penalised while games can still be picked', () => {
     const [a, idle] = [addUser(), addUser()];
     addPick(a, addGame({ week: 1, home: 'Michigan', away: 'Akron Zips' }), 'home');
